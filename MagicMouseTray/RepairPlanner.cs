@@ -269,8 +269,7 @@ internal static class RepairPlanner
         // the property this repo's own capture script reads on the live
         // BTHENUM instance, noting there that LowerFilters and sc query only
         // prove registration (scripts/capture-state.ps1:212-221, with the name
-        // match against the returned string list in Test-StackHasFilter at
-        // scripts/capture-state.ps1:146-155), and the one the recovery script
+        // match against the returned string list in Test-StackHasFilter), and the one the recovery script
         // names the discriminator for this exact post-reboot case
         // (scripts/diagnose-and-recover.ps1:266-268). FilterInStack carries it
         // into the planner. The A5/A6 pass rule in
