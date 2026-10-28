@@ -217,7 +217,7 @@
             "name": "The unlock won't apply. What do I send you?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Every run writes a log to %APPDATA%\\MagicMouseTray\\kbd-patch-<stamp>.log, or %TEMP%\\MagicMouseTray\\ on a PC where %APPDATA% is not set. Before a record is changed, its original bytes are saved beside that log as backup-<subkey>-<name>-<stamp>.bin. Attach the newest log to your report: it records what the script found and why it stopped."
+              "text": "A run that starts writes a log to %APPDATA%\\MagicMouseTray\\kbd-patch-<stamp>.log, or %TEMP%\\MagicMouseTray\\ on a PC where %APPDATA% is not set; if that file cannot be written, the run says so on screen and gives the reason. Before a record is changed, its original bytes are saved in the same folder as the log, as backup-<subkey>-<value>-<stamp>.bin. Attach the newest log to your report: it records what the script found and why it stopped."
             }
           }
         ]
@@ -260,7 +260,7 @@
         </ol>
       </div>
 
-      <p>That last step isn't optional: Windows only re-reads your keyboard's stored record when the keyboard reconnects, so the percent stays blocked until Bluetooth has been off and on once (switching the keyboard itself off and on again does the same job).</p>
+      <p>That last step isn't optional: with the unlock already in the registry, the percent stays blocked until Bluetooth has been turned off and on once.</p>
 
       <p>Ran it twice? No harm done. If the unlock is already in place, Magic Tray says so and changes nothing.</p>
 
@@ -268,7 +268,7 @@
         <summary>Where the percent shows, what changes, and how to help test</summary>
         <p>The percent then shows in the tray menu: <a href="battery.html#read">where to look</a> · <a href="battery.html#alerts">low battery warnings</a></p>
         <p>Windows keeps its own Bluetooth driver, nothing from Apple is installed, and no Test Mode is involved, unlike the <a href="magic-mouse-2024.html">2024 mouse</a>. Re-pairing the keyboard wipes the unlock, so run it again after you re-pair.</p>
-        <p>To run it yourself instead: grab <code>Install-KeyboardBattery.cmd</code> from the <a href="https://github.com/LesleyMurfin/magic-tray/releases/latest">release page</a>. It needs your keyboard's Bluetooth address, so right-clicking it and picking Run as administrator only prints its usage and stops. Open an administrator Command Prompt in the folder you downloaded it to and run <code>Install-KeyboardBattery.cmd -Mac aabbccddeeff</code>, with your keyboard's own address in place of <code>aabbccddeeff</code>. Device Manager &rarr; Bluetooth &rarr; your keyboard &rarr; Details &rarr; Bluetooth device address (12 hex digits; colons are optional).</p>
+        <p>To run it yourself instead: the <a href="https://github.com/LesleyMurfin/magic-tray/releases/latest">release page</a> attaches <code>Install-KeyboardBattery.cmd</code> and <code>kbd-patch-cachedservices.ps1</code> separately, and the first one looks for the second next to itself: download both into the same folder, or take the ZIP, whose <code>scripts</code> folder already holds the pair. It needs your keyboard's Bluetooth address, so right-clicking it and picking Run as administrator only prints its usage and stops. Open an administrator Command Prompt in that folder and run <code>Install-KeyboardBattery.cmd -Mac aabbccddeeff</code>, with your keyboard's own address in place of <code>aabbccddeeff</code>. Device Manager &rarr; Bluetooth &rarr; your keyboard &rarr; Details &rarr; Bluetooth device address (12 hex digits; colons are optional).</p>
         <p>On col02 the keyboard declares Battery Strength at RID <code>0x47</code> as Input-only, so <code>FeatureReportByteLength</code> is 0 and <code>HidD_GetFeature</code> returns nothing. Measured: 6,859 consecutive read timeouts, and a 255-RID sweep with zero hits.</p>
         <p>The patch relabels <code>0x47</code> as a Feature report in the BTHPORT <code>CachedServices</code> SDP cache, and re-pairing rebuilds that cache. Source: <code>MagicMouseTray/KeyboardBatteryDevice.cs</code> and <code>scripts/kbd-patch-cachedservices.ps1</code>.</p>
         <p>Only the 2011 Apple Wireless Keyboard (<code>0239</code>) is confirmed. The rest of the family (<code>024F</code>, <code>0250</code>, <code>0267</code>, <code>026C</code>, <code>029C</code>) should work, but nobody has reported one yet. Send your keyboard, its <a href="devices.html#identify">four-character code</a>, your Windows version, and whether the percent showed before and after: <a href="https://github.com/LesleyMurfin/magic-tray/issues/new?template=test-report.md">send a report</a>.</p>
@@ -384,7 +384,7 @@
         <details>
           <summary>The unlock won't apply. What do I send you? <svg class="chev" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
           <div class="a-body">
-            <p>Every run writes a log to <code>%APPDATA%\MagicMouseTray\kbd-patch-&lt;stamp&gt;.log</code>, or <code>%TEMP%\MagicMouseTray\</code> on a PC where <code>%APPDATA%</code> is not set. Before a record is changed, its original bytes are saved beside that log as <code>backup-&lt;subkey&gt;-&lt;name&gt;-&lt;stamp&gt;.bin</code>. Attach the newest log to your <a href="https://github.com/LesleyMurfin/magic-tray/issues/new?template=test-report.md">report</a>: it records what the script found and why it stopped.</p>
+            <p>A run that starts writes a log to <code>%APPDATA%\MagicMouseTray\kbd-patch-&lt;stamp&gt;.log</code>, or <code>%TEMP%\MagicMouseTray\</code> on a PC where <code>%APPDATA%</code> is not set; if that file cannot be written, the run says so on screen and gives the reason. Before a record is changed, its original bytes are saved in the same folder as the log, as <code>backup-&lt;subkey&gt;-&lt;value&gt;-&lt;stamp&gt;.bin</code>. Attach the newest log to your <a href="https://github.com/LesleyMurfin/magic-tray/issues/new?template=test-report.md">report</a>: it records what the script found and why it stopped.</p>
           </div>
         </details>
       </div>
