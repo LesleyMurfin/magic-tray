@@ -223,12 +223,16 @@ public class SystemConfigSigningHonestyTests
 
     // ---- HVCI: Enabled is whatever the policy writer put there -------------
 
+    // The expected state travels as a bool, not as HvciState: a public xunit
+    // theory cannot take an internal parameter type, and 2 (enabled with UEFI
+    // lock) is as much "on" as 1 is.
     [Theory]
     [InlineData(0, false)]
     [InlineData(1, true)]
     [InlineData(2, true)]
-    public void AnIntegerEnabledValue_IsReadAsConfiguredOnOrOff(int value, bool expected)
+    public void AnIntegerEnabledValue_IsReadAsConfiguredOnOrOff(int value, bool on)
     {
+        var expected = on ? SystemConfigChecker.HvciState.On : SystemConfigChecker.HvciState.Off;
         Assert.Equal(expected, SystemConfigChecker.HvciFromRegistryValue(value));
         Assert.Equal(expected, SystemConfigChecker.HvciFromRegistryValue((long)value));
         Assert.Equal(expected, SystemConfigChecker.HvciFromRegistryValue((uint)value));
@@ -238,8 +242,49 @@ public class SystemConfigSigningHonestyTests
     public void AnAbsentEnabledValue_IsNotConfiguredOn()
     {
         // We looked and it is not there, the same reading a missing watcher
-        // file gets: configured off, not unknown.
-        Assert.False(SystemConfigChecker.HvciFromRegistryValue(null));
+        // file gets: NotConfigured, not unknown - so the fact row reads it as
+        // "not on" and never as a failure to read.
+        Assert.Equal(
+            SystemConfigChecker.HvciState.NotConfigured,
+            SystemConfigChecker.HvciFromRegistryValue(null));
+        Assert.False(
+            SystemConfigChecker.AsFactReading(SystemConfigChecker.HvciState.NotConfigured));
+    }
+
+    // The planner's question is "is Memory integrity going to block a
+    // self-signed driver", and a PC with no scenario key at all - the ordinary
+    // OEM state - is not blocking anything. It used to be handed null here, on
+    // the theory that writing Enabled=0 over Enabled=0 is a no-op: true of a PC
+    // that HAS a 0, false of the PC that has no value at all, where the fix's
+    // New-Item -Force plus Set-ItemProperty CREATED a Memory-integrity opt-out
+    // that nothing in this app ever removes again. So the step is simply not
+    // planned there, and an unreadable probe stays the one unknown that acts.
+    [Fact]
+    public void AnUnconfiguredScenarioKey_IsNotSomethingTheFixWritesTo()
+    {
+        Assert.False(SystemConfigChecker.AsPlanReading(
+            SystemConfigChecker.HvciState.NotConfigured));
+        Assert.False(SystemConfigChecker.AsPlanReading(SystemConfigChecker.HvciState.Off));
+        Assert.True(SystemConfigChecker.AsPlanReading(SystemConfigChecker.HvciState.On));
+        Assert.Null(SystemConfigChecker.AsPlanReading(SystemConfigChecker.HvciState.Unreadable));
+
+        // And the plan that comes out of it: no Memory integrity step at all on
+        // the OEM PC, while the PC that could not be read still gets one.
+        var oem = SigningFix.BuildPlan(
+            secureBootOn: false,
+            hvciOn: SystemConfigChecker.AsPlanReading(SystemConfigChecker.HvciState.NotConfigured),
+            testSigningOn: false,
+            resuming: false);
+        Assert.DoesNotContain(SigningStep.DisableHvci, oem.Steps);
+        Assert.DoesNotContain("HypervisorEnforcedCodeIntegrity", oem.Prompt,
+            StringComparison.Ordinal);
+
+        var unreadable = SigningFix.BuildPlan(
+            secureBootOn: false,
+            hvciOn: SystemConfigChecker.AsPlanReading(SystemConfigChecker.HvciState.Unreadable),
+            testSigningOn: false,
+            resuming: false);
+        Assert.Contains(SigningStep.DisableHvci, unreadable.Steps);
     }
 
     [Fact]
@@ -260,7 +305,15 @@ public class SystemConfigSigningHonestyTests
         ];
 
         foreach (var value in unreadable)
-            Assert.Null(SystemConfigChecker.HvciFromRegistryValue(value));
+        {
+            Assert.Equal(
+                SystemConfigChecker.HvciState.Unreadable,
+                SystemConfigChecker.HvciFromRegistryValue(value));
+            // And the fact row gets no evidence from it, which is what keeps
+            // the row at Advisory instead of printing an all-clear.
+            Assert.Null(SystemConfigChecker.AsFactReading(
+                SystemConfigChecker.HvciFromRegistryValue(value)));
+        }
     }
 
     [Fact]
@@ -270,7 +323,8 @@ public class SystemConfigSigningHonestyTests
             DeviceKind.MagicMouseV3, "0323", DriverStatus.PatchedKmdf,
             Readings(
                 testSigning: true,
-                hvci: SystemConfigChecker.HvciFromRegistryValue("1"),
+                hvci: SystemConfigChecker.AsFactReading(
+                    SystemConfigChecker.HvciFromRegistryValue("1")),
                 package: true,
                 selfSigned: true));
 

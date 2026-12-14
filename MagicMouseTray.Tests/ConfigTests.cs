@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 using MagicMouseTray;
+using Microsoft.Win32;
 using Xunit;
 
 namespace MagicMouseTray.Tests;
@@ -29,6 +30,120 @@ public class ConfigTests : IDisposable
         Assert.True(cfg.IsDeviceEnabled("030d"));
         Assert.True(cfg.IsDeviceEnabled("0323"));
         Assert.False(File.Exists(_path));
+    }
+
+    // The undo's evidence is the READING the fix found and not a bool, so it
+    // has to survive a restart as one: On and Unreadable are two different
+    // answers and the undo does two different things with them.
+    // A Fact over the enum's own values rather than a Theory, for the reason
+    // SystemConfigSigningHonestyTests gives: a public xunit theory cannot take
+    // an internal parameter type, and HvciState is internal.
+    [Fact]
+    public void ThePriorMemoryIntegrityReadingSurvivesARestart()
+    {
+        foreach (var state in Enum.GetValues<SystemConfigChecker.HvciState>())
+        {
+            var cfg = Config.Load(_path);
+            Assert.Null(cfg.SigningFixPriorHvci);
+
+            cfg.SetSigningFixPriorHvci(state);
+            Assert.Equal(state, Config.Load(_path).SigningFixPriorHvci);
+
+            // And the undo clearing it is a state of its own - "this app has
+            // nothing here to put back" - not the same thing as a measured Off.
+            cfg.SetSigningFixPriorHvci(null);
+            Assert.Null(Config.Load(_path).SigningFixPriorHvci);
+        }
+    }
+
+    // The firmware trip is the one thing the fix does that the undo cannot
+    // reverse - Secure Boot has no OS API - so the record that it happened has
+    // to survive the restart it causes, or the undo would go on claiming it put
+    // everything back.
+    [Fact]
+    public void TheFirmwareTripRecordSurvivesARestart()
+    {
+        var cfg = Config.Load(_path);
+        Assert.False(cfg.SigningFixSentToFirmware);
+
+        cfg.SetSigningFixSentToFirmware(true);
+        Assert.True(Config.Load(_path).SigningFixSentToFirmware);
+
+        cfg.SetSigningFixSentToFirmware(false);
+        Assert.False(Config.Load(_path).SigningFixSentToFirmware);
+    }
+
+    // A profile written by the build that recorded a bool. That bool was
+    // written only where the reading was On, so that is what it means, and the
+    // undo on that PC has to keep working across the upgrade rather than
+    // forgetting what it was for.
+    [Fact]
+    public void AProfileFromTheBuildThatRecordedABoolStillKnowsWhatToPutBack()
+    {
+        File.WriteAllLines(_path, ["signing_fix_turned_hvci_off=true"]);
+        Assert.Equal(
+            SystemConfigChecker.HvciState.On, Config.Load(_path).SigningFixPriorHvci);
+
+        File.WriteAllLines(_path, ["signing_fix_turned_hvci_off=false"]);
+        Assert.Null(Config.Load(_path).SigningFixPriorHvci);
+
+        // And an ini a user has edited by hand is read, not crashed on: an
+        // unknown word is no record, which is the safe answer in both
+        // directions - no Undo row, and no Enabled=1 written on a guess.
+        File.WriteAllLines(_path, [Config.SigningFixPriorHvciKey + "=sideways"]);
+        Assert.Null(Config.Load(_path).SigningFixPriorHvci);
+
+        File.WriteAllLines(_path, [Config.SigningFixPriorHvciKey + "=unreadable"]);
+        Assert.Equal(
+            SystemConfigChecker.HvciState.Unreadable, Config.Load(_path).SigningFixPriorHvci);
+    }
+
+    // The one-shot self-start that makes the firmware leg of the driver-signing
+    // fix finishable at all: on a default install nothing starts the tray after
+    // that restart, so the question that finishes the job was never asked and
+    // the PC was left with Secure Boot off and the fix not applied.
+    //
+    // RunOnce and not Run, because Windows deletes the value as it runs it - it
+    // cannot outlive the one boot it exists for. Written against a registry key
+    // of this test's own so it pins the exact subkey and value without leaving
+    // a startup entry on the machine that ran the suite.
+    [Fact]
+    public void TheResumeSelfStartIsWrittenUnderRunOnceAndRemovedAgain()
+    {
+        var root = @"Software\MagicMouseTray.Tests\" + Guid.NewGuid().ToString("N");
+        using var user = Registry.CurrentUser.CreateSubKey(root, writable: true);
+        Assert.NotNull(user);
+        try
+        {
+            Assert.True(SigningResumeStartup.Apply(register: true, userRoot: user));
+
+            using (var runOnce = user!.OpenSubKey(SigningResumeStartup.RunOnceKey))
+            {
+                Assert.NotNull(runOnce);
+                var value = runOnce!.GetValue(SigningResumeStartup.ValueName) as string;
+                Assert.Equal(SigningResumeStartup.Command(), value);
+                // It starts THIS app and nothing else, quoted because the
+                // default install path has a space in it.
+                Assert.StartsWith("\"", value, StringComparison.Ordinal);
+                Assert.EndsWith("\"", value, StringComparison.Ordinal);
+            }
+
+            // Cancelled, failed, finished, undone: every route that ends a
+            // pending fix removes it, so a question that is no longer owed is
+            // never asked at the next boot.
+            Assert.True(SigningResumeStartup.Apply(register: false, userRoot: user));
+            using (var runOnce = user!.OpenSubKey(SigningResumeStartup.RunOnceKey))
+                Assert.Null(runOnce!.GetValue(SigningResumeStartup.ValueName));
+
+            // Removing one that was never there is the ordinary case - every
+            // non-firmware plan clears it too - and it is not a failure.
+            Assert.True(SigningResumeStartup.Apply(register: false, userRoot: user));
+        }
+        finally
+        {
+            try { Registry.CurrentUser.DeleteSubKeyTree(root, throwOnMissingSubKey: false); }
+            catch { }
+        }
     }
 
     /// <summary>

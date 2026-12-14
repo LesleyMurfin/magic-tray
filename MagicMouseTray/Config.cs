@@ -88,6 +88,13 @@ internal sealed class Config
     const string RunKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
     const string AppName = "MagicMouseTray";
 
+    // The ini line SigningFixPriorHvci is written to, and the one an older
+    // build wrote instead. Named once because Load matches on both.
+    internal const string SigningFixPriorHvciKey = "signing_fix_prior_hvci";
+    const string LegacyTurnedHvciOffKey = "signing_fix_turned_hvci_off";
+    // The ini line SigningFixSentToFirmware is written to.
+    internal const string SigningFixSentToFirmwareKey = "signing_fix_sent_to_firmware";
+
     internal int GlobalThreshold { get; private set; } = 10;
     // Percent picker: 10%, 5%, 1% going down. Time alerts are not a radio.
     internal static readonly int[] ThresholdChoices = { 10, 5, 1 };
@@ -100,6 +107,52 @@ internal sealed class Config
     // Set once the user has been sent to the repo to star it. Only drives the
     // tray label; the app never contacts GitHub to confirm the star.
     internal bool StarClicked { get; private set; } = false;
+    // "A driver-signing fix is half-done on this PC." Written before the
+    // elevated pass that ends in a restart (TrayApp.SetPendingSigningFix, the
+    // one writer) and read once at startup, so the tray can offer to finish the
+    // job after the trip to the firmware setup screen that the driver-signing
+    // bullet under AGENTS.md "Hard product constraints" describes - Secure Boot
+    // cannot be turned off from Windows, so the fix is necessarily split across
+    // a reboot.
+    // Cleared when the fix completes, when the revert runs, and when the user
+    // declines to continue. It is a marker and not a queue: it says only that a
+    // fix was started, never which steps are left - SigningFix.BuildPlan works
+    // that out from fresh readings, so a stale marker can at worst produce one
+    // "nothing to do" answer.
+    internal bool SigningFixPending { get; private set; } = false;
+    // "What Memory integrity read on this PC before this app turned it off."
+    // Written at the moment the user accepts a plan whose steps include
+    // DisableHvci, and cleared when the undo completes. It is the only evidence
+    // the undo has that putting Memory integrity back is a restore rather than
+    // a change the user never asked for: a PC that never configured it (no
+    // scenario key at all - the common OEM state) and a PC whose owner turned
+    // it off herself both read as "not on" afterwards and are indistinguishable
+    // from a PC this fix touched.
+    //
+    // The READING and not a bool, because the fix also runs on a PC whose
+    // Memory integrity could not be read at all. A bool could only say "we
+    // turned it off", and the undo would then write Enabled=1 over a value
+    // nobody ever measured and call it a restore. On / Unreadable are the two
+    // values a forward run can record (SystemConfigChecker.AsPlanReading plans
+    // the step for no others); null means this app has no record here.
+    //
+    // A forward run never overwrites an existing record: a second pass over a
+    // PC this app already turned off would otherwise erase what the first pass
+    // measured.
+    internal SystemConfigChecker.HvciState? SigningFixPriorHvci { get; private set; }
+    // "This app restarted this PC into its firmware setup screen as part of the
+    // fix, so Secure Boot may be off because of it." Written when that restart
+    // is accepted, cleared when the undo completes.
+    //
+    // It exists because of the one asymmetry in this feature: the fix can send
+    // the user to the firmware screen, and the undo cannot bring Secure Boot
+    // back - no OS API can - so the undo has to NAME that rather than claim it
+    // put everything back. It is a record of this app's own action and never a
+    // reading: whether Secure Boot is on right now is a separate question this
+    // app answers only by reading it, and a PC whose owner turned Secure Boot
+    // back on herself is one where this record is simply stale, which costs a
+    // paragraph in a dialog and nothing else.
+    internal bool SigningFixSentToFirmware { get; private set; } = false;
     // Lasting 0323 radio: kmdf | pathA | stock. PathA survives Mode A (no Apple LowerFilters).
     internal const string Driver0323Kmdf = "kmdf";
     internal const string Driver0323PathA = "pathA";
@@ -162,6 +215,26 @@ internal sealed class Config
                     cfg.UpdateCheck = uc;
                 else if (key == "star_clicked" && bool.TryParse(val, out bool sc))
                     cfg.StarClicked = sc;
+                else if (key == "signing_fix_pending" && bool.TryParse(val, out bool sfp))
+                    cfg.SigningFixPending = sfp;
+                else if (key == SigningFixSentToFirmwareKey && bool.TryParse(val, out bool sff))
+                    cfg.SigningFixSentToFirmware = sff;
+                else if (key == SigningFixPriorHvciKey)
+                {
+                    var prior = ParsePriorHvci(val);
+                    if (prior is not null)
+                        cfg.SigningFixPriorHvci = prior;
+                }
+                // A profile written by a build that recorded only a bool. That
+                // bool was written exactly where the reading was On, so that is
+                // what it migrates to, and an undo on that PC keeps working
+                // across the upgrade. false and anything unparseable mean no
+                // record, which is already the default.
+                else if (key == LegacyTurnedHvciOffKey && bool.TryParse(val, out bool sfh))
+                {
+                    if (sfh && cfg.SigningFixPriorHvci is null)
+                        cfg.SigningFixPriorHvci = SystemConfigChecker.HvciState.On;
+                }
                 else if (key == "driver_0323")
                 {
                     var choice = ParseDriver0323(val);
@@ -269,6 +342,60 @@ internal sealed class Config
         Logger.Log($"CONFIG star_clicked={value}");
     }
 
+    // Same shape as SetStarClicked above, including the no-change early exit:
+    // the marker is written moments before the PC restarts, and rewriting the
+    // whole ini for a value that is already on disk would be one more chance to
+    // be interrupted mid-write for nothing.
+    internal void SetSigningFixPending(bool value)
+    {
+        if (SigningFixPending == value) return;
+        SigningFixPending = value;
+        Persist();
+        Logger.Log($"CONFIG signing_fix_pending={value.ToString().ToLower()}");
+    }
+
+    // Same shape and the same reason for the early exit as SetSigningFixPending
+    // above: it is written on the way to a restart.
+    internal void SetSigningFixSentToFirmware(bool value)
+    {
+        if (SigningFixSentToFirmware == value) return;
+        SigningFixSentToFirmware = value;
+        Persist();
+        Logger.Log($"CONFIG {SigningFixSentToFirmwareKey}={value.ToString().ToLower()}");
+    }
+
+    // Same shape and the same reason for the early exit as SetSigningFixPending
+    // above: it is written on the way to a restart.
+    internal void SetSigningFixPriorHvci(SystemConfigChecker.HvciState? value)
+    {
+        if (SigningFixPriorHvci == value) return;
+        SigningFixPriorHvci = value;
+        Persist();
+        Logger.Log($"CONFIG {SigningFixPriorHvciKey}={PriorHvciText(value)}");
+    }
+
+    // config.ini is a plain text file a user may edit and an older build may
+    // have written, so an unknown word is no record rather than a crash - the
+    // same rule BatteryChannelAnswer.Parse follows. Case-insensitive because
+    // the only thing that writes it is PriorHvciText below, and a hand-edited
+    // "On" must not read differently from "on".
+    internal static SystemConfigChecker.HvciState? ParsePriorHvci(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return null;
+        foreach (var state in Enum.GetValues<SystemConfigChecker.HvciState>())
+        {
+            if (value.Equals(state.ToString(), StringComparison.OrdinalIgnoreCase))
+                return state;
+        }
+        return null;
+    }
+
+    // "none" is written rather than an empty value so a profile that HAS no
+    // record is distinguishable, in the file and in the log, from one whose
+    // line was truncated.
+    internal static string PriorHvciText(SystemConfigChecker.HvciState? value) =>
+        value?.ToString() ?? "none";
+
     internal void SetDriver0323(string value)
     {
         var choice = ParseDriver0323(value);
@@ -352,7 +479,11 @@ internal sealed class Config
                     $"enable_v3_recycle={EnableV3Recycle.ToString().ToLower()}",
                     $"enable_third_party={EnableThirdParty.ToString().ToLower()}",
                     $"update_check={UpdateCheck.ToString().ToLower()}",
-                    $"star_clicked={StarClicked.ToString().ToLower()}"
+                    $"star_clicked={StarClicked.ToString().ToLower()}",
+                    $"signing_fix_pending={SigningFixPending.ToString().ToLower()}",
+                    $"{SigningFixPriorHvciKey}={PriorHvciText(SigningFixPriorHvci)}",
+                    $"{SigningFixSentToFirmwareKey}="
+                        + SigningFixSentToFirmware.ToString().ToLower()
                 };
                 if (!string.IsNullOrEmpty(Driver0323))
                     lines.Add($"driver_0323={Driver0323}");
@@ -380,5 +511,77 @@ internal sealed class Config
                 key.DeleteValue(AppName, throwOnMissingValue: false);
         }
         catch { }
+    }
+}
+
+// The one-shot self-start that makes the firmware leg of the driver-signing
+// fix finishable at all.
+//
+// The fix is necessarily split across a restart - Secure Boot is firmware and
+// no program can turn it off from inside Windows - and the half that matters
+// is the half AFTER it. That half can only be offered by a tray that is
+// running when Windows comes back, and on a default install nothing starts
+// one: Config.StartWithWindows is off unless the user ticked it, and the
+// winget manifests set nothing. Without this, a user who followed every
+// instruction ended up with Secure Boot off, BitLocker's one-shot suspend
+// spent, the fix not applied and no question ever asked - while four separate
+// texts promised the tray would come back and finish the job.
+//
+// RunOnce and not Run: Windows deletes the value as it runs it, so it cannot
+// outlive the one boot it exists for, and it never becomes a startup entry the
+// user did not ask for. Under HKCU and with no elevation of any kind - the
+// tray starts as the user, like any other RunOnce entry, and then ASKS. That
+// question is the line between automated and silent, and a scheduled task or
+// an elevated runner would cross it.
+//
+// Config.StartWithWindows is untouched by all of this: it is the user's own
+// persistent setting and this is one boot's worth of a sequence she confirmed.
+internal static class SigningResumeStartup
+{
+    internal const string RunOnceKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce";
+
+    // Its own name, never the one Config.ApplyStartup writes under Run: these
+    // are two different promises with two different lifetimes, and a shared
+    // name would let the one-shot delete the user's own setting.
+    internal const string ValueName = "MagicMouseTrayFinishSigningFix";
+
+    // Quoted, because this is a RunOnce command line and not a path: the
+    // default install directory has a space in it.
+    internal static string? Command() =>
+        string.IsNullOrEmpty(Environment.ProcessPath) ? null : "\"" + Environment.ProcessPath + "\"";
+
+    /// <summary>
+    /// Writes or removes the one-shot entry. Returns what actually happened, so
+    /// the caller logs a result rather than an intention.
+    /// </summary>
+    /// <param name="userRoot">
+    /// HKCU by default. Tests pass a key of their own: the whole point of this
+    /// method is the exact value it writes under the exact subkey, and that is
+    /// only pinnable against a registry it is allowed to write to.
+    /// </param>
+    internal static bool Apply(bool register, RegistryKey? userRoot = null)
+    {
+        try
+        {
+            var root = userRoot ?? Registry.CurrentUser;
+            using var key = root.CreateSubKey(RunOnceKey, writable: true);
+            if (key is null)
+                return false;
+            if (!register)
+            {
+                key.DeleteValue(ValueName, throwOnMissingValue: false);
+                return true;
+            }
+            var command = Command();
+            if (command is null)
+                return false;
+            key.SetValue(ValueName, command, RegistryValueKind.String);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"SIGNING_FIX_SELFSTART_FAILED register={register} err=\"{ex.Message}\"");
+            return false;
+        }
     }
 }

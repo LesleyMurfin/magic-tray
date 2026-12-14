@@ -89,7 +89,7 @@ Do **not** vendor or rebuild the KMDF driver here — that lives in `magic-mouse
 ## Hard product constraints
 
 - **0323 battery** is HID Input report `0x90` on COL02 only. Never Feature `0x47`, never WMI as a mouse battery source.
-- Tray never runs `bcdedit`, never silently enables Test Mode / disables HVCI.
+- Driver-signing prerequisites change only behind **one confirmation that lists every change**: test signing, HVCI `Enabled=0`, a one-reboot BitLocker suspend, the restart, and the self-start that finishes the job. One dialog, one UAC prompt per elevated pass, never silent and never without that dialog. Secure Boot is firmware - the tray reboots to UEFI (`shutdown /r /fw`) and never claims to change it. The undo is offered whenever this app has something it can put back, and says what it cannot.
 - Driver install paths are user-confirmed only; missing KMDF package → unavailable, never fall back to patching `applewirelessmouse.sys`.
 - Device catalog is code (`MouseBatteryDevice.KnownMice`, `KeyboardBatteryDevice.KnownKeyboards`), not README prose.
 

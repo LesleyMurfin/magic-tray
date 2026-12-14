@@ -641,18 +641,31 @@ internal static class RepairPlanner
     // what was not measured is no longer the headline: the one- and many-finding arms are
     // unchanged, so a confirmed fault keeps the bare fault voice the rest of the menu is ranked
     // against (the PRECEDENCE note in ConfigFactView).
+    //
+    // A Blocking configuration fact is a problem on this PC too - Test Mode off means Windows
+    // refuses the driver - so it is counted here and the all-clear may never stand over one.
+    // Pre-rendered titles rather than the fact objects keep this file free of the configuration
+    // types: all this row needs is a line of text and a count. The caller passes them already
+    // behind the "System config: " prefix (ConfigFactView.ProblemTitles), which is what stops a
+    // config line from being read as a measured device fault when it is the only problem.
     internal static string MenuLabel(
         IReadOnlyList<RepairFinding> findings,
         IReadOnlyList<DeviceSnapshot> snapshots,
-        int attemptedDeviceCount = 0) =>
-        findings.Count switch
+        int attemptedDeviceCount = 0,
+        IReadOnlyList<string>? configProblemTitles = null)
+    {
+        var config = configProblemTitles?.Count ?? 0;
+        var total = findings.Count + config;
+        if (total == 0)
         {
-            0 => EvidenceComplete(snapshots, attemptedDeviceCount)
+            return EvidenceComplete(snapshots, attemptedDeviceCount)
                 ? "No problems found"
-                : "No problems found - some checks could not run",
-            1 => findings[0].Title,
-            _ => $"{findings.Count} problems found",
-        };
+                : "No problems found - some checks could not run";
+        }
+        if (total == 1)
+            return findings.Count == 1 ? findings[0].Title : configProblemTitles![0];
+        return $"{total} problems found";
+    }
 
     // ---- Scroll: the prompted probe -------------------------------------
     //

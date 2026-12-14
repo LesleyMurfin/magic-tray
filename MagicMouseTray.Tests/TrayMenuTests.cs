@@ -596,6 +596,232 @@ public class TrayMenuTests
         Assert.True(TrayMenu.ConfigSectionIsFault([advisory, blocking]));
     }
 
+    [Fact]
+    public void EverySigningReadingLeadsToTheOneFix()
+    {
+        // Secure Boot, Memory integrity and Test Mode are three gates in front
+        // of ONE question - will Windows load this self-signed driver - and one
+        // confirmed action answers all three (AGENTS.md "Hard product
+        // constraints": the driver-signing bullet). A row that fell out of this
+        // set would get the read-only dialog instead, and the user
+        // would be left to fix that gate by hand after being promised she would
+        // not have to.
+        Assert.True(TrayMenu.IsSigningFact(SystemConfigChecker.TestModeFactId));
+        Assert.True(TrayMenu.IsSigningFact(SystemConfigChecker.MemoryIntegrityFactId));
+        Assert.True(TrayMenu.IsSigningFact(SystemConfigChecker.SecureBootFactId));
+
+        // And nothing else may: the package install and the multitouch watcher
+        // have their own owners, and routing either into an elevated
+        // bcdedit-and-reboot sequence would be running a fix for a problem
+        // nobody reported.
+        Assert.False(TrayMenu.IsSigningFact(SystemConfigChecker.DriverPackageFactId));
+        Assert.False(TrayMenu.IsSigningFact(SystemConfigChecker.WatcherFactId));
+        Assert.False(TrayMenu.IsSigningFact(SystemConfigChecker.RivalClaimantFactId));
+        Assert.False(TrayMenu.IsSigningFact("some-fact-added-later"));
+
+        // The fix row is only offered on a PC that said something about driver
+        // signing at all; anywhere else it would answer a question nobody asked.
+        Assert.False(TrayMenu.HasSigningFact([]));
+        Assert.False(TrayMenu.HasSigningFact(
+            [Fact(SystemConfigChecker.WatcherFactId, "Multitouch watcher is not installed",
+                ConfigSeverity.Advisory)]));
+        Assert.True(TrayMenu.HasSigningFact(
+            [Fact(SystemConfigChecker.WatcherFactId, "Multitouch watcher is not installed",
+                ConfigSeverity.Advisory),
+             Fact(SystemConfigChecker.SecureBootFactId, "Secure Boot is on",
+                ConfigSeverity.Advisory)]));
+    }
+
+    [Fact]
+    public void UndoRow_OnlyWhereThisAppHasSomethingToPutBack()
+    {
+        var on = SystemConfigChecker.HvciState.On;
+
+        // Test signing on is this app's own doing and always earns the way out,
+        // whatever Memory integrity reads and whether or not the record
+        // survived.
+        Assert.True(TrayMenu.SigningRevertHasWork(
+            true, SystemConfigChecker.HvciState.On, null));
+        Assert.True(TrayMenu.SigningRevertHasWork(true, null, null));
+
+        // The half-applied PC: the elevated pass wrote HVCI Enabled=0 and
+        // bcdedit was then refused, so test signing never came on. The record
+        // was written when the user accepted the plan, so the undo is still
+        // there.
+        Assert.True(TrayMenu.SigningRevertHasWork(
+            false, SystemConfigChecker.HvciState.Off, on));
+
+        // The user turned Memory integrity off herself and this app never ran.
+        // Offering an undo here would promise to put back a state this app
+        // never changed - and the plan behind it would turn a protection on
+        // that the owner deliberately turned off.
+        Assert.False(TrayMenu.SigningRevertHasWork(
+            false, SystemConfigChecker.HvciState.Off, null));
+
+        // The common OEM PC: Memory integrity was never configured at all, so
+        // there is no "off" to read and nothing to undo either way.
+        Assert.False(TrayMenu.SigningRevertHasWork(
+            false, SystemConfigChecker.HvciState.NotConfigured, on));
+        Assert.False(TrayMenu.SigningRevertHasWork(
+            null, SystemConfigChecker.HvciState.NotConfigured, null));
+
+        // Nothing read at all is no evidence, not an invitation to reboot.
+        Assert.False(TrayMenu.SigningRevertHasWork(null, null, on));
+        // An unreadable HVCI is not a measured Off, record or no record.
+        Assert.False(TrayMenu.SigningRevertHasWork(
+            false, SystemConfigChecker.HvciState.Unreadable, on));
+
+        // And the record this app could not read when it wrote Enabled=0: the
+        // PC really was changed by us, but there is nothing to put the value
+        // back TO, so the row - which promises to put this PC back - stays off.
+        // Test signing is still its own reason for the row.
+        Assert.False(TrayMenu.SigningRevertHasWork(
+            false, SystemConfigChecker.HvciState.Off, SystemConfigChecker.HvciState.Unreadable));
+        Assert.True(TrayMenu.SigningRevertHasWork(
+            true, SystemConfigChecker.HvciState.Off, SystemConfigChecker.HvciState.Unreadable));
+    }
+
+    // The record is written before the run, because every runnable plan ends in
+    // a restart this process does not survive - so what happens to it when the
+    // run turns out to change nothing is a rule of its own.
+    [Fact]
+    public void TheHvciRecordSurvivesEverythingButARunThatChangedNothing()
+    {
+        var on = SystemConfigChecker.HvciState.On;
+        var unreadable = SystemConfigChecker.HvciState.Unreadable;
+
+        // UAC declined: not one step ran. A record left behind would put an
+        // Undo row on a PC this app never touched, and that row would later
+        // write Enabled=1 over the owner's own decision to turn Memory
+        // integrity off.
+        Assert.Null(TrayMenu.HvciRecordAfterFix(null, on, InstallOutcome.Cancelled));
+        Assert.Null(TrayMenu.HvciRecordAfterFix(null, unreadable, InstallOutcome.Cancelled));
+        // A plan RunAsync refused is the same: nothing started.
+        Assert.Null(TrayMenu.HvciRecordAfterFix(null, on, InstallOutcome.Unavailable));
+
+        // A failed run is the half-applied PC - HVCI written off, bcdedit
+        // refused - which is the one PC that most needs the undo.
+        Assert.Equal(on, TrayMenu.HvciRecordAfterFix(null, on, InstallOutcome.Failed));
+        Assert.Equal(on, TrayMenu.HvciRecordAfterFix(null, on, InstallOutcome.Confirmed));
+        Assert.Equal(
+            unreadable, TrayMenu.HvciRecordAfterFix(null, unreadable, InstallOutcome.Failed));
+
+        // A run that recorded nothing never touches what was already there,
+        // whatever it ended as: a second pass must not erase what the first
+        // pass measured.
+        foreach (var outcome in Enum.GetValues<InstallOutcome>())
+        {
+            Assert.Equal(on, TrayMenu.HvciRecordAfterFix(on, null, outcome));
+            Assert.Null(TrayMenu.HvciRecordAfterFix(null, null, outcome));
+        }
+    }
+
+    // And the undo's side of it. The record used to be cleared BEFORE the undo
+    // ran, so a user who declined the administrator prompt was told "this PC is
+    // exactly as it was" by one dialog while the Undo row - the only thing that
+    // could still put Memory integrity back - disappeared from the menu for
+    // good, and the failure text pointed at the row that had just vanished.
+    [Fact]
+    public void OnlyAnUndoThatRanForgetsWhatThereWasToPutBack()
+    {
+        var on = SystemConfigChecker.HvciState.On;
+
+        Assert.Null(TrayMenu.HvciRecordAfterRevert(on, InstallOutcome.Confirmed));
+        Assert.Equal(on, TrayMenu.HvciRecordAfterRevert(on, InstallOutcome.Cancelled));
+        Assert.Equal(on, TrayMenu.HvciRecordAfterRevert(on, InstallOutcome.Failed));
+        Assert.Equal(on, TrayMenu.HvciRecordAfterRevert(on, InstallOutcome.Unavailable));
+
+        // The half-applied PC after a declined undo: the record is still there,
+        // so the row is still there.
+        Assert.True(TrayMenu.SigningRevertHasWork(
+            false,
+            SystemConfigChecker.HvciState.Off,
+            TrayMenu.HvciRecordAfterRevert(on, InstallOutcome.Cancelled)));
+    }
+
+    // The one-shot self-start exists for the one restart that lands with the
+    // fix unfinished. Every other plan's restart completes the sequence.
+    [Fact]
+    public void OnlyTheFirmwareTripStartsTheTrayAgainByItself()
+    {
+        Assert.True(TrayMenu.SelfStartAfterReboot(
+            SigningFix.BuildPlan(true, true, false, resuming: false)));
+
+        Assert.False(TrayMenu.SelfStartAfterReboot(
+            SigningFix.BuildPlan(false, true, false, resuming: false)));
+        Assert.False(TrayMenu.SelfStartAfterReboot(
+            SigningFix.BuildPlan(false, false, true, resuming: false)));
+        Assert.False(TrayMenu.SelfStartAfterReboot(
+            SigningFix.BuildPlan(true, true, false, resuming: true)));
+        Assert.False(TrayMenu.SelfStartAfterReboot(SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: false, priorHvci: SystemConfigChecker.HvciState.On)));
+    }
+
+    [Fact]
+    public void SigningFixRowsSayWhatTheyDo()
+    {
+        // Both rows are named in dialogs that tell the user where to find them
+        // (ShowFilterBlockedHelp, the outcome texts), so the label and the
+        // reference cannot drift apart without breaking those instructions.
+        Assert.Equal("Fix driver signing", ConfigFactView.SigningFixLabel);
+        Assert.Equal("Undo the driver signing fix", ConfigFactView.SigningFixRevertLabel);
+    }
+
+    [Fact]
+    public void ProblemRow_NeverClaimsHealthWhileAConfigFactBlocksTheDriver()
+    {
+        var blocking = new ConfigFact(
+            SystemConfigChecker.TestModeFactId, "Test Mode is off", ConfigSeverity.Blocking,
+            "Windows will not load a self-signed driver while Test Mode is off.",
+            "Open the Magic Mouse v3 page", "https://magictray.app/v3.html");
+        var advisory = new ConfigFact(
+            SystemConfigChecker.MemoryIntegrityFactId, "Memory integrity state is unknown",
+            ConfigSeverity.Advisory, "d", null, null);
+        var fault = new RepairFinding(
+            "0323", RepairProblem.FilterNotInStack, RepairAction.RestartBtHidParent,
+            "Scroll driver is not attached to this mouse", "d", AutoFixable: true);
+
+        // A catalog device with no live BTHENUM instance is never probed, so it
+        // is nothing a rule could have fired on: one of those, from a sweep
+        // that attempted one device, is complete evidence. This test is about
+        // the configuration facts, not about what the sweep managed to read.
+        DeviceSnapshot[] swept =
+        [
+            new("0323", BthenumLiveCount: 0, UsbPhantomCount: 0, Col01Present: false,
+                Col02Present: false, BoundFilterName: null, FilterPackagePresent: false,
+                FilterServiceRunning: false, ConfigEnabled: true, FilterCandidates: [],
+                FilterInStack: null, PointerChildLive: null, MultitouchAdvancing: null,
+                ScrollWatcherHealthy: null, LastBatteryPct: null),
+        ];
+
+        // Nothing standing: the healthy answer is still available, and an
+        // Advisory must not take it away - "we could not read it" is not a
+        // problem the user can be told to fix.
+        Assert.Equal("No problems found", RepairPlanner.MenuLabel([], swept, 1));
+        Assert.Equal(
+            "No problems found",
+            RepairPlanner.MenuLabel([], swept, 1, ConfigFactView.ProblemTitles([advisory])));
+
+        // One Blocking config fact and no device fault: the row names it, and
+        // the name stays behind the section prefix so it cannot be read as a
+        // measured fault on the device itself (the PRECEDENCE note in
+        // ConfigFactView's file header).
+        var configOnly = RepairPlanner.MenuLabel(
+            [], swept, 1, ConfigFactView.ProblemTitles([blocking, advisory]));
+        Assert.NotEqual("No problems found", configOnly);
+        Assert.StartsWith(ConfigFactView.SectionPrefix + ": ", configOnly, StringComparison.Ordinal);
+        Assert.EndsWith(blocking.Title, configOnly, StringComparison.Ordinal);
+
+        // A device fault alone still owns the bare fault voice.
+        Assert.Equal(fault.Title, RepairPlanner.MenuLabel([fault], swept, 1));
+
+        // Both standing: one count covering both, because two titles do not fit
+        // one menu row and dropping either would hide a real problem.
+        Assert.Equal(
+            "2 problems found",
+            RepairPlanner.MenuLabel([fault], swept, 1, ConfigFactView.ProblemTitles([blocking])));
+    }
+
 
     [Fact]
     public void ThresholdChoices_Are10_5_1_GoingDown()
