@@ -18,6 +18,7 @@
 __pycache__/
 .orca/
 .riley-session
+.riley/
 
 bin/
 obj/
