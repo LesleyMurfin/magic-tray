@@ -110,8 +110,8 @@ internal enum ModeFlipOutcome
     StrandedInModeA,
 
     // Another cycle holds this mouse. That cycle has the value rewritten and
-    // an elevated writer still running, so every reassurance Cancelled gives
-    // ("no setting was written", "it never left scroll mode") is false here.
+    // an elevated writer still running, so the reassurance Cancelled gives
+    // ("no setting was written", "the mouse was not restarted") is false here.
     CycleInFlight,
 
     // The recovery record was taken while a different driver was bound than

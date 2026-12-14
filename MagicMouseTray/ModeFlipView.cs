@@ -16,8 +16,9 @@ namespace MagicMouseTray;
 //      was seen in scroll mode afterwards. ModeFlipResult.RestoredToModeB is
 //      the first half and ModeFlipResult.Observed the second, and only both
 //      together produce "the mouse is back in scroll mode". A setting that is
-//      provably back on a mouse that is switched off, asleep or out of range
-//      earns the honest middle, never the confirmation.
+//      provably back on a mouse that was not on the bus to be looked at earns
+//      the honest middle, never the confirmation - and the middle says only
+//      that, never a guess at why the mouse was not there.
 //   3. The dangerous branch leads with the danger. RestoreFailed means the
 //      wheel may be dead right now, so that sentence is the first line and the
 //      one-click fix is its own paragraph, never a clause inside prose.
@@ -53,10 +54,16 @@ internal static class ModeFlipView
     // mouse itself was not on the bus to be looked at. Two opposite mistakes
     // are available here - frightening a user whose restore landed, and
     // claiming a confirmation that nothing confirmed - and this makes neither.
+    //
+    // It also names no cause. "Not on the bus" is the whole measurement: a
+    // mouse switched off reaches it, and so does one that is powered on and
+    // connected while Windows is still rebuilding the connection, which the
+    // check's budget routinely ends before. Telling that user the mouse is
+    // switched off is the same invented cause this file exists to refuse.
     const string ScrollSetBack =
         "The setting that puts this mouse back is in place again, exactly as it was before. "
-        + "Magic Tray could not look at the mouse itself to double-check, because the mouse is "
-        + "not connected right now - switched off, asleep or out of range.";
+        + "Magic Tray could not look at the mouse itself to double-check: the mouse was not on "
+        + "the Bluetooth connection when it looked.";
 
     // The fix, as its own paragraph, plus the hand route if it fails too. The
     // pair-again route is the measured last resort from docs/ENABLE-DISABLE.md.
@@ -181,10 +188,20 @@ internal static class ModeFlipView
                         : "");
 
             case ModeFlipOutcome.Cancelled:
+                // What a refused prompt proves is that nothing was written -
+                // not where the mouse is. This branch is also reached from the
+                // standalone restore, where the mouse is in battery mode and
+                // stays there, so "it never left scroll mode" would tell a
+                // user with a dead wheel the opposite of what they can see.
+                // Only a mouse actually observed in scroll mode gets that
+                // reassurance; one observed split gets the fix.
                 return "No reading was taken, and nothing was changed.\n\n"
-                    + "The administrator prompt was not approved, so no setting was written, the "
-                    + "mouse was not restarted, and it never left scroll mode.\n\n"
-                    + "Ask for the reading again whenever you want it.";
+                    + "The administrator prompt was not approved, so no setting was written and "
+                    + "the mouse was not restarted."
+                    + (result.Observed == ModeBObservation.InModeA
+                        ? "\n\nThis mouse is in the mode where it reports its battery level and "
+                            + "its scroll wheel does not work.\n\n" + FixItNow
+                        : "\n\nAsk for the reading again whenever you want it.");
 
             case ModeFlipOutcome.StrandedInModeA:
                 // The wheel is dead NOW, so the refusal vocabulary would be a

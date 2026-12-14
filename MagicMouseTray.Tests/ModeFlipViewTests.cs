@@ -202,10 +202,11 @@ public class ModeFlipViewTests
 
     // --- what the tray could see of the mouse ----------------------------
 
-    // The recorded value is provably back, and the mouse is not on the bus to
-    // be checked - switched off, asleep, out of range. Two opposite mistakes
-    // are available here and this text must make neither: scaring a user whose
-    // restore landed, or claiming a confirmation nothing confirmed.
+    // The recorded value is provably back, and the mouse was not on the bus to
+    // be checked. Three mistakes are available here and this text must make
+    // none of them: scaring a user whose restore landed, claiming a
+    // confirmation nothing confirmed, or naming a reason - switched off,
+    // asleep, out of range - that the absence alone does not establish.
     [Fact]
     public void RestoreProvenButMouseUnseen_NeitherWarnsNorClaimsAConfirmation()
     {
@@ -224,12 +225,18 @@ public class ModeFlipViewTests
         Assert.DoesNotContain("checked the mouse", text, StringComparison.Ordinal);
         Assert.DoesNotContain("is back in scroll mode", text, StringComparison.Ordinal);
 
-        // What it does say: the setting went back, and why that is as far as
-        // the check could go.
+        // What it does say: the setting went back, and that the mouse itself
+        // was not there to be looked at.
         Assert.Contains("setting", text, StringComparison.OrdinalIgnoreCase);
-        Assert.True(
+        Assert.Contains("could not look at the mouse", text, StringComparison.Ordinal);
+
+        // And it names no cause for that. "Not on the bus" is reached by a
+        // mouse that is switched off AND by a powered-on one whose connection
+        // Windows is still rebuilding, so any of these words would assert a
+        // state nothing measured.
+        Assert.False(
             Regex.IsMatch(text, "switched off|asleep|out of range|not connected", RegexOptions.IgnoreCase),
-            $"the unseen-mouse text does not say why the mouse could not be checked: {text}");
+            $"the unseen-mouse text invents a cause the tray never measured: {text}");
 
         // And it is a different screen from the confirmed one, so a user
         // cannot read one as the other.
