@@ -159,9 +159,10 @@ public class DeviceEnableTests
     }
 
     // The nonce is used as an id, so the only property that matters is that it
-    // is never handed out twice. Nothing serializes elevated attempts -
-    // StartRepairApply and StartStaleFilterRemoval go straight to Task.Run, and
-    // RunDriverActionAsync does not queue driver actions - so two attempts can
+    // is never handed out twice. The only thing that serializes elevated
+    // attempts is TrayMenu's in-flight gate, which covers one tray process and
+    // is released when that tray stops waiting rather than when the elevated
+    // script it started exits - so two attempts can still
     // mint inside the same millisecond, which the old
     // DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() mint answered with the
     // same number. A repeat means two attempts share a script path and a status

@@ -705,6 +705,171 @@ internal static class TrayMenu
         return ask(command.ConfirmText);
     }
 
+    // ---- blocking work ---------------------------------------------------
+
+    // The ids of the commands that are NOT in the consent table above,
+    // because their consent is raised one level down (DriverInstaller's own
+    // OK/Cancel) or because they are not mutations at all. They are named
+    // here for the same reason the four above are: a command has to be
+    // nameable without depending on its wording.
+    internal const string CommandFixBatteryReads = "fix-battery-reads";
+    internal const string CommandUndoBatteryFix = "undo-battery-fix";
+    internal const string CommandV1V2StockRestore = "v1v2-stock-restore";
+    internal const string CommandV1V2BootCampPage = "v1v2-boot-camp-page";
+    internal const string CommandTrackpadV1BootCampPage = "trackpad-v1-boot-camp-page";
+    internal const string CommandV3KmdfInstall = "v3-kmdf-install";
+    internal const string CommandV3PathAInstall = "v3-patha-install";
+    internal const string CommandV3StockRestore = "v3-stock-restore";
+    internal const string CommandRepairApply = "repair-apply";
+    internal const string CommandStaleFilterRemoval = "stale-filter-removal";
+
+    // How long each of the tray's action commands can really block for, and
+    // therefore whether it is allowed to run on the UI thread. These thirteen
+    // are the commands a click launches work from; a menu item that only
+    // reads state is not one of them and is not described here - Diagnostics
+    // -> Check for problems now runs RefreshFindings inline, and both repair
+    // clicks take their own pre-flight snapshot before they reach this table.
+    // That is how they behaved before this table existed and the table does
+    // not change it. The handlers are built from these entries the same way
+    // the consent dialogs are built from MutatingCommands: the click looks
+    // its command up, and the entry decides whether the work goes to a worker
+    // thread.
+    //
+    // The ceilings are read from the constants the poll loops actually wait
+    // on, never retyped here, so a budget that moves moves in one place. They
+    // bound the waiting, not the whole click: a consent dialog the user has
+    // not answered, a zip extraction and a UAC prompt all sit outside them.
+    // What the table decides is the one thing it can decide safely - whether
+    // the command may stay on the pump at all. The two Boot Camp
+    // items are here precisely because they block on nothing - they open a
+    // documented page and return - so a zero ceiling is a real state and not
+    // a predicate that answers "no" to everything.
+    internal static readonly IReadOnlyList<TrayBlockingCommand> BlockingCommands =
+    [
+        // The flip's wall is its own ready budget, plus the restore grace the
+        // script is allowed after it, plus the Mode B re-read both of them
+        // run once the script is terminal (ModeFlip.WaitForModeB, after
+        // AwaitTerminal has already returned). The restore is the last two.
+        new(CommandReadBattery,
+            TimeSpan.FromMilliseconds(
+                ModeFlip.DefaultTimeoutMs + ModeFlip.RestoreGraceMs + ModeFlip.ModeBVerifyMs)),
+        new(CommandRestoreScrollMode,
+            TimeSpan.FromMilliseconds(ModeFlip.RestoreGraceMs + ModeFlip.ModeBVerifyMs)),
+
+        // Start/Stop in Windows: one elevated pnputil pass, then the status
+        // sidecar poll, to DeviceEnable's own ceiling.
+        new(CommandStartInWindows, DeviceEnable.ElevatedWaitCeiling),
+        new(CommandStopInWindows, DeviceEnable.ElevatedWaitCeiling),
+
+        // One elevated script each, waited for with RunElevated's ordinary
+        // ceiling. The keyboard pair runs the same script - once with the
+        // patch arguments and once with -Restore - so they wait the same.
+        new(CommandFixBatteryReads, DriverInstaller.ScriptRunCeiling),
+        new(CommandUndoBatteryFix, DriverInstaller.ScriptRunCeiling),
+        new(CommandV1V2StockRestore, DriverInstaller.ScriptRunCeiling),
+
+        // The documented Boot Camp pages: a browser launch, and nothing to
+        // wait for afterwards.
+        new(CommandV1V2BootCampPage, TimeSpan.Zero),
+        new(CommandTrackpadV1BootCampPage, TimeSpan.Zero),
+
+        // The 0323 radios pull the driver package first and then wait on the
+        // installer, so the honest ceiling is the download plus the elevated
+        // step - and Stock runs two elevated steps one after the other, the
+        // KMDF uninstall and then the PATH-A uninstall.
+        new(CommandV3KmdfInstall,
+            DriverInstaller.DownloadCeiling + DriverInstaller.PackageInstallCeiling),
+        new(CommandV3PathAInstall,
+            DriverInstaller.DownloadCeiling + DriverInstaller.PackageInstallCeiling),
+        new(CommandV3StockRestore,
+            DriverInstaller.DownloadCeiling
+                + DriverInstaller.PackageInstallCeiling
+                + DriverInstaller.PackageInstallCeiling),
+
+        // The two repair flows. They go through StartTrayCommand like every
+        // other row, and their sidecar poll has its own wall.
+        new(CommandRepairApply, DeviceRepair.ElevatedCeiling),
+        new(CommandStaleFilterRemoval, DeviceRepair.ElevatedCeiling),
+    ];
+
+    // Fail closed. A lookup that answered with a default entry would hand back
+    // a zero ceiling, and a zero ceiling is a licence to run the work on the
+    // UI thread - the exact defect this table exists to stop, reintroduced by
+    // a typo.
+    internal static TrayBlockingCommand BlockingCommand(string id)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        foreach (var command in BlockingCommands)
+        {
+            if (string.Equals(command.Id, id, StringComparison.Ordinal))
+                return command;
+        }
+        throw new InvalidOperationException($"No blocking-work entry for tray command '{id}'.");
+    }
+
+    // Work that blocks on nothing may stay on the message pump; work that can
+    // block for any length of time may not. The ceiling decides it, because
+    // the ceiling is read from the loop that waits rather than typed in
+    // beside it.
+    internal static bool MayRunOnUiThread(TrayBlockingCommand command) =>
+        command.Ceiling == TimeSpan.Zero;
+
+    // One elevated tray command at a time, and the refusal said out loud.
+    //
+    // The frozen message pump used to be this gate by accident: a click that
+    // ran its elevated work inline could not show the menu again until the
+    // work returned, so there was no second click to race the first. Now that
+    // the work leaves the pump the menu is live for the whole five to twenty
+    // minutes an install takes, and a second click would start a second run
+    // against the same fixed paths - DriverInstaller's one zip and one
+    // extract directory under CacheRoot, which the first run's installer is
+    // executing out of - or a second UAC prompt and a second pnputil pass on
+    // the device the first run is still restarting.
+    //
+    // ModeFlip already refuses its own second cycle exactly this way
+    // (Interlocked.CompareExchange on _cycleInFlight); this is that refusal
+    // for every command the table sends off the pump. Null is free, and the
+    // value is the holder's id, so a refused click can say in the log what it
+    // was turned away by.
+    static string? _commandInFlight;
+
+    internal static bool TryStartCommand(string id, out string inFlight)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        var holder = Interlocked.CompareExchange(ref _commandInFlight, id, null);
+        inFlight = holder ?? "";
+        return holder is null;
+    }
+
+    // Once per TryStartCommand that returned true, from the caller's own
+    // finally: a gate left shut by a report that threw is a tray that refuses
+    // every elevated click until the user restarts it.
+    //
+    // By id, so only the holder opens it. Clearing whatever was there would
+    // mean a refused click - or a stale release from a command that has
+    // already finished - could open the gate on a run that is still
+    // elevating, which is the one thing this gate exists to prevent.
+    internal static void FinishCommand(string id)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        Interlocked.CompareExchange(ref _commandInFlight, null, id);
+    }
+
+    // What the refused click says. Silence would read as a dead menu item,
+    // which is what the frozen pump already looked like. Not named Command*:
+    // that prefix is the id space the blocking table is checked against.
+    //
+    // "Still busy" and not "still running": the gate is held until the first
+    // command has reported, so a result dialog waiting to be read is inside
+    // this window too.
+    internal const string ElevatedCommandBusy =
+        "Magic Tray is still busy with another command that needs administrator rights, and "
+        + "it runs them one at a time: a second one would ask you to approve a second "
+        + "administrator step while the first is still working - and where the two use the "
+        + "same driver download folder or the same device, it would also undo it.\n\nLet the "
+        + "first one finish - close any message it has left open, and allow several minutes "
+        + "for a driver install - then try again. Nothing was changed by this click.";
+
     internal static string RowLabel(
         string name, int pct, string? badge, string extras, bool? enabledInApp)
     {
@@ -857,6 +1022,16 @@ internal readonly record struct OfflineDeviceRow(
 // only exists as a missing dialog in the menu code.
 internal readonly record struct TrayDeviceCommand(
     string Id, string Label, string? ConfirmText);
+
+// One tray command and the longest it can hold the thread it runs on.
+//
+// Ceiling is the wait the code actually performs, and zero for a command that
+// blocks on nothing. It is the only thing an entry claims, because it is the
+// only claim that cannot be wrong by accident: it is read from the constant
+// the loop waits on, where a second "runs off the UI thread" flag beside it
+// would just be typed in - and TrayMenu.MayRunOnUiThread, which is what the
+// handlers actually ask, answers from the ceiling.
+internal readonly record struct TrayBlockingCommand(string Id, TimeSpan Ceiling);
 
 // One device's answer to "which driver is Windows actually using, and where
 // does the battery percent come from" for the devices this app installs
@@ -1866,7 +2041,8 @@ internal sealed class TrayApp : IDisposable
         if (TrayMenu.ShowFixKeyboard(kind, pct))
         {
             var fix = new ToolStripMenuItem(TrayMenu.MenuText("Fix battery reads")) { ForeColor = Color.OrangeRed };
-            fix.Click += (_, _) => RunDriverAction(DriverInstaller.OfferKeyboardSdpPatch);
+            fix.Click += (_, _) => RunDriverAction(
+                TrayMenu.CommandFixBatteryReads, DriverInstaller.OfferKeyboardSdpPatch);
             item.DropDownItems.Add(fix);
         }
 
@@ -1877,7 +2053,8 @@ internal sealed class TrayApp : IDisposable
         if (TrayMenu.ShowUndoKeyboardFix(kind, pct))
         {
             var undo = new ToolStripMenuItem(TrayMenu.MenuText("Undo battery fix"));
-            undo.Click += (_, _) => RunDriverAction(DriverInstaller.OfferKeyboardSdpRestore);
+            undo.Click += (_, _) => RunDriverAction(
+                TrayMenu.CommandUndoBatteryFix, DriverInstaller.OfferKeyboardSdpRestore);
             item.DropDownItems.Add(undo);
         }
 
@@ -1885,8 +2062,9 @@ internal sealed class TrayApp : IDisposable
         {
             var offerPid = pid;
             var bootCamp = new ToolStripMenuItem(TrayMenu.MenuText(TrayMenu.TrackpadV1BootCampLabel));
-            bootCamp.Click += (_, _) =>
-                RunDriverAction(() => DriverInstaller.OfferTrackpadV1BootCamp(offerPid));
+            bootCamp.Click += (_, _) => RunDriverAction(
+                TrayMenu.CommandTrackpadV1BootCampPage,
+                () => DriverInstaller.OfferTrackpadV1BootCamp(offerPid));
             item.DropDownItems.Add(bootCamp);
         }
 
@@ -1905,7 +2083,8 @@ internal sealed class TrayApp : IDisposable
                 Checked = status == DriverStatus.PatchedKmdf
             };
             if (status != DriverStatus.PatchedKmdf)
-                kmdf.Click += (_, _) => _ = RunDriverActionAsync(
+                kmdf.Click += (_, _) => RunDriverAction(
+                    TrayMenu.CommandV3KmdfInstall,
                     () => OfferThenRemember(
                         Config.Driver0323Kmdf, () => DriverInstaller.OfferV3KmdfInstallAsync()));
             else
@@ -1926,7 +2105,8 @@ internal sealed class TrayApp : IDisposable
             // been clearing out.
             var appleRouteStatus = status;
             if (status != DriverStatus.PathAPatched)
-                patchedApple.Click += (_, _) => _ = RunDriverActionAsync(
+                patchedApple.Click += (_, _) => RunDriverAction(
+                    TrayMenu.CommandV3PathAInstall,
                     () => OfferThenRemember(
                         Config.Driver0323PathA,
                         () => DriverInstaller.OfferV3PathAInstallAsync(appleRouteStatus)));
@@ -1939,7 +2119,8 @@ internal sealed class TrayApp : IDisposable
                 Checked = status == DriverStatus.StockKmdf
             };
             if (status != DriverStatus.StockKmdf)
-                stock.Click += (_, _) => _ = RunDriverActionAsync(
+                stock.Click += (_, _) => RunDriverAction(
+                    TrayMenu.CommandV3StockRestore,
                     () => OfferThenRemember(
                         Config.Driver0323Stock, () => DriverInstaller.OfferV3StockRestoreAsync()));
             else
@@ -1967,15 +2148,18 @@ internal sealed class TrayApp : IDisposable
                     // not change which driver the user picked.
                     if (!TrayMenu.Consented(flipCommand, AskOkCancelInfo))
                         return;
-                    _ = RunDriverActionAsync(async () =>
-                    {
-                        // Off the UI thread: the cycle blocks on an elevated
-                        // script, and ModeFlip's own budget is 45 s to reach
-                        // battery mode plus the restore on top of that.
-                        var result = await Task.Run(
-                            () => ModeFlip.ReadBatteryViaFlip(ModeFlip.ReadCol02BatteryPercent));
-                        ReportModeFlip(result, flipName, flipKind, flipPid);
-                    });
+                    // Off the UI thread: the cycle blocks on an elevated
+                    // script, and ModeFlip's own budget is 45 s to reach
+                    // battery mode plus the restore on top of that.
+                    StartTrayCommand(
+                        TrayMenu.CommandReadBattery,
+                        () => ModeFlip.ReadBatteryViaFlip(ModeFlip.ReadCol02BatteryPercent),
+                        result =>
+                        {
+                            ReportModeFlip(result, flipName, flipKind, flipPid);
+                            FinishDriverAction();
+                        },
+                        DriverActionFailed);
                 };
                 driverMenu.DropDownItems.Add(flip);
 
@@ -2002,11 +2186,15 @@ internal sealed class TrayApp : IDisposable
                     var command = TrayMenu.RestoreScrollModeCommand(ModeFlip.HasRecordedRestore());
                     if (!TrayMenu.Consented(command, AskOkCancelInfo))
                         return;
-                    _ = RunDriverActionAsync(async () =>
-                    {
-                        var result = await Task.Run(ModeFlip.RestoreModeB);
-                        ReportModeFlip(result, null, flipKind, flipPid);
-                    });
+                    StartTrayCommand(
+                        TrayMenu.CommandRestoreScrollMode,
+                        ModeFlip.RestoreModeB,
+                        result =>
+                        {
+                            ReportModeFlip(result, null, flipKind, flipPid);
+                            FinishDriverAction();
+                        },
+                        DriverActionFailed);
                 };
                 driverMenu.DropDownItems.Add(restore);
             }
@@ -2027,7 +2215,8 @@ internal sealed class TrayApp : IDisposable
                 Checked = status == DriverStatus.Ok
             };
             if (TrayMenu.V1V2BootCampRadioEnabled(status))
-                bootCamp.Click += (_, _) => RunDriverAction(DriverInstaller.OfferV1V2ScrollFix);
+                bootCamp.Click += (_, _) => RunDriverAction(
+                    TrayMenu.CommandV1V2BootCampPage, DriverInstaller.OfferV1V2ScrollFix);
             else
                 bootCamp.Enabled = false;
             driverMenu.DropDownItems.Add(bootCamp);
@@ -2038,7 +2227,9 @@ internal sealed class TrayApp : IDisposable
             };
             var stockPid = pid;
             if (TrayMenu.V1V2StockRadioEnabled(status))
-                stock.Click += (_, _) => RunDriverAction(() => DriverInstaller.OfferV1V2StockRestore(stockPid));
+                stock.Click += (_, _) => RunDriverAction(
+                    TrayMenu.CommandV1V2StockRestore,
+                    () => DriverInstaller.OfferV1V2StockRestore(stockPid));
             else
                 stock.Enabled = false;
             driverMenu.DropDownItems.Add(stock);
@@ -2214,24 +2405,33 @@ internal sealed class TrayApp : IDisposable
         if (!TrayMenu.Consented(command, AskOkCancelWarning))
             return;
 
-        DeviceEnableResult result;
-        try
-        {
-            result = DeviceEnable.Apply(pid, enable);
-        }
-        catch (Exception ex)
-        {
-            // Apply is total for every device outcome, so what is left here is
-            // a refusal raised before anything launched (an uncatalogued PID,
-            // a guard in BuildScript). Its own words are the honest report.
-            Logger.Log($"DEVICE_ENABLE_REFUSED pid={pid} err={ex.Message}");
-            System.Windows.Forms.MessageBox.Show(
-                ex.Message, TrayMenu.ProductName,
-                System.Windows.Forms.MessageBoxButtons.OK,
-                System.Windows.Forms.MessageBoxIcon.Warning);
-            return;
-        }
+        // DeviceEnable.Apply launches the elevated step and then polls its
+        // status sidecar to DeviceEnable.ElevatedWaitCeiling, so this is the
+        // call that used to hold the message pump for up to two minutes. The
+        // table says it leaves the UI thread; the report comes back on it.
+        StartTrayCommand(
+            command.Id,
+            () => DeviceEnable.Apply(pid, enable),
+            result => ReportWindowsDeviceState(pid, enable, nameForModal, result),
+            ex =>
+            {
+                // Apply is total for every device outcome, so what is left here is
+                // a refusal raised before anything launched (an uncatalogued PID,
+                // a guard in BuildScript). Its own words are the honest report.
+                Logger.Log($"DEVICE_ENABLE_REFUSED pid={pid} err={ex.Message}");
+                System.Windows.Forms.MessageBox.Show(
+                    ex.Message, TrayMenu.ProductName,
+                    System.Windows.Forms.MessageBoxButtons.OK,
+                    System.Windows.Forms.MessageBoxIcon.Warning);
+            });
+    }
 
+    // Everything the attempt produced, said on the UI thread: this touches
+    // modal dialogs, the critical alert and the tray icon, none of which may
+    // be reached from the worker that ran the elevated step.
+    void ReportWindowsDeviceState(
+        string pid, bool enable, string? nameForModal, DeviceEnableResult result)
+    {
         Logger.Log($"DEVICE_WINDOWS_STATE pid={pid} enable={(enable ? "true" : "false")} "
             + $"outcome={result.Outcome}");
         _poller.RefreshNow();
@@ -2324,17 +2524,131 @@ internal sealed class TrayApp : IDisposable
     // step launched", may be remembered. Cancelled, Failed, Unavailable and
     // IntegrityFailed leave the config exactly as it was, the same way the
     // mode flip persists nothing (BuildDeviceRow, flip handler).
-    async Task OfferThenRemember(string driver, Func<Task<InstallOutcome>> offer)
+    async Task<InstallOutcome> OfferThenRemember(string driver, Func<Task<InstallOutcome>> offer)
     {
-        var outcome = await offer();
+        var outcome = await offer().ConfigureAwait(false);
         if (outcome == InstallOutcome.Confirmed)
         {
-            _config.SetDriver0323(driver);
-            Logger.Log($"DRIVER_CHOICE_SAVED driver={driver}");
-            return;
+            // The offer now runs on a worker thread, and Config holds no lock
+            // of its own - every other write to it is a menu click. So the
+            // write goes back to the thread those clicks run on, and the whole
+            // file is still only ever rewritten from one thread.
+            //
+            // The line that says it was saved is inside the hop, because the
+            // hop is dropped when the host has already gone: a choice that
+            // was never written must not read as one that was.
+            UiDispatch.ToUiThread(() =>
+            {
+                _config.SetDriver0323(driver);
+                Logger.Log($"DRIVER_CHOICE_SAVED driver={driver}");
+            });
+            return outcome;
         }
 
         Logger.Log($"DRIVER_CHOICE_NOT_SAVED driver={driver} outcome={outcome}");
+        return outcome;
+    }
+
+    // Where every blocking tray click runs, decided by the command's own
+    // entry in TrayMenu.BlockingCommands rather than by what each handler
+    // remembers. A nonzero ceiling means the work goes to a worker thread and
+    // comes back through one hop; a zero ceiling - the two Boot Camp pages,
+    // which open a browser and return - stays here, because a hop would only
+    // cost a context switch.
+    //
+    // Fire and forget by design: a click handler returns immediately and the
+    // answer arrives later, which is the whole point. The failure callback is
+    // what makes that safe - UiDispatch.RunThenReport hands a thrown refusal
+    // to it on the UI thread instead of leaving it on a task nobody awaits.
+    //
+    // And because the handler returns, the menu it came from is live again:
+    // TrayMenu.TryStartCommand is what stops the next click starting a
+    // second elevated run beside this one.
+    void StartTrayCommand<T>(
+        string commandId, Func<T> work, Action<T> report, Action<Exception> failed)
+    {
+        var command = TrayMenu.BlockingCommand(commandId);
+        if (TrayMenu.MayRunOnUiThread(command))
+        {
+            // No gate: a zero ceiling is work that returns before the pump
+            // can deliver another click, so there is no window to race in.
+            //
+            // Same split as the hop below, so the two branches cannot report
+            // differently: failed() is for work that threw, never for a
+            // report that did.
+            T value;
+            try { value = work(); }
+            catch (Exception ex) { failed(ex); return; }
+            report(value);
+            return;
+        }
+
+        // Task.FromResult, not Task.Run: StartOffUiThread's own hop is what
+        // takes work() off the pump, and it is the only place that does.
+        StartOffUiThread(command, () => Task.FromResult(work()), report, failed);
+    }
+
+    // The same rule for a click whose work is already a Task - the three 0323
+    // radios pull a driver package before they elevate, so their offers are
+    // async all the way down. No separate gate, log tag or release site:
+    // there is one of each, below.
+    //
+    // No inline branch, because there is no entry that would take one: a zero
+    // ceiling is a browser launch, and the awaited clicks all name a download
+    // plus an installer. One that did would simply pay a context switch.
+    void StartAwaitedTrayCommand<T>(
+        string commandId, Func<Task<T>> work, Action<T> report, Action<Exception> failed) =>
+        StartOffUiThread(TrayMenu.BlockingCommand(commandId), work, report, failed);
+
+    // The one off-the-pump path: take the gate, say so, hop, release. Every
+    // exit after the gate is taken runs through ReleaseWhenReported, which is
+    // why a work that threw, a hop that was dropped and a dispatcher that
+    // refused all leave the tray able to elevate again.
+    void StartOffUiThread<T>(
+        TrayBlockingCommand command,
+        Func<Task<T>> work,
+        Action<T> report,
+        Action<Exception> failed)
+    {
+        if (!TrayMenu.TryStartCommand(command.Id, out var inFlight))
+        {
+            RefuseSecondCommand(command.Id, inFlight);
+            return;
+        }
+
+        Logger.Log($"TRAY_COMMAND id={command.Id} off_ui=true ceiling={command.Ceiling}");
+        _ = ReleaseWhenReported(
+            command.Id,
+            UiDispatch.AwaitThenReport(work, report, failed, UiDispatch.ToUiThread));
+    }
+
+    // The gate is held until the REPORT has been made, not until the work
+    // returns: the report is where the dialog is raised and where the menu
+    // repaint is started, and until it has run the user has not been told
+    // what the elevated step did.
+    //
+    // Released by id, so only the holder can open it: a release that cleared
+    // whatever it found would let a second command that lost the race above
+    // free the first one's gate.
+    static async Task ReleaseWhenReported(string id, Task hop)
+    {
+        try { await hop.ConfigureAwait(false); }
+        finally { TrayMenu.FinishCommand(id); }
+    }
+
+    // What a second click gets. The dialog goes through the one hop every
+    // other dialog uses: this is called from a click handler, so it is
+    // already on the UI thread and the Invoke runs inline.
+    static void RefuseSecondCommand(string id, string inFlight)
+    {
+        Logger.Log($"TRAY_COMMAND_REFUSED id={id} in_flight={inFlight}");
+        UiDispatch.ToUiThread(() =>
+        {
+            System.Windows.Forms.MessageBox.Show(
+                TrayMenu.ElevatedCommandBusy, TrayMenu.ProductName,
+                System.Windows.Forms.MessageBoxButtons.OK,
+                System.Windows.Forms.MessageBoxIcon.Warning);
+        });
     }
 
     // Offer* report their own outcome and explain their own failures
@@ -2342,42 +2656,63 @@ internal sealed class TrayApp : IDisposable
     // here for Cancelled/Failed/Unavailable/IntegrityFailed - that would be a
     // second dialog for one answer. The catch stays as the backstop for the
     // guard refusals Plan*/Execute* still throw.
-    void RunDriverAction(Func<InstallOutcome> offer)
+    void RunDriverAction(string commandId, Func<InstallOutcome> offer) =>
+        StartTrayCommand(commandId, offer, ReportDriverAction, DriverActionFailed);
+
+    // The same rule for the three 0323 offers, which pull a driver package
+    // before they elevate: their work is a Task<InstallOutcome> rather than a
+    // Func<InstallOutcome>, and that is the whole difference. Same gate, same
+    // log tag, same release site, same report.
+    void RunDriverAction(string commandId, Func<Task<InstallOutcome>> offer) =>
+        StartAwaitedTrayCommand(commandId, offer, ReportDriverAction, DriverActionFailed);
+
+    // On the UI thread, through the hop: one line for what the offer answered
+    // and then the shared tail.
+    void ReportDriverAction(InstallOutcome outcome)
     {
-        try
-        {
-            var outcome = offer();
-            Logger.Log($"DRIVER_ACTION outcome={outcome}");
-        }
-        catch (Exception ex)
-        {
-            Logger.Log($"DRIVER_ACTION_FAIL err={ex.Message}");
-            ToastNotifier.ShowError(TrayMenu.ProductName, ex.Message);
-        }
-        _health = ReadHealth();
-        _poller.RefreshNow();
-        RefreshFindings();
-        UpdateDeviceMenuItems();
+        Logger.Log($"DRIVER_ACTION outcome={outcome}");
+        FinishDriverAction();
     }
 
-    async Task RunDriverActionAsync(Func<Task> action)
+    void DriverActionFailed(Exception ex)
     {
-        try
-        {
-            await action();
-        }
-        catch (Exception ex)
-        {
-            Logger.Log($"DRIVER_ACTION_FAIL err={ex.Message}");
-            ToastNotifier.ShowError(TrayMenu.ProductName, ex.Message);
-        }
-        _health = ReadHealth();
+        Logger.Log($"DRIVER_ACTION_FAIL err={ex.Message}");
+        ToastNotifier.ShowError(TrayMenu.ProductName, ex.Message);
+        FinishDriverAction();
+    }
+
+    // The tail every driver action shares: re-read what the machine says now,
+    // then repaint.
+    //
+    // Both reads are slow and neither needs this thread. ReadHealth starts an
+    // `sc query` process per driver service, and the findings read sweeps the
+    // registry for every catalogued PID - and they used to run right here, on
+    // the UI thread, inside the hop that had just taken the elevated work off
+    // it. The repaint is the only part that needs the dispatcher, so it is
+    // the only part that comes back to it.
+    void FinishDriverAction()
+    {
         _poller.RefreshNow();
-        System.Windows.Application.Current?.Dispatcher.Invoke(() =>
-        {
-            RefreshFindings();
-            UpdateDeviceMenuItems();
-        });
+
+        // Copied on this thread. The poller writes _lastBatteryByPid from
+        // here, and the snapshot read below reads it from a worker.
+        var batteries = new Dictionary<string, int>(
+            _lastBatteryByPid, StringComparer.OrdinalIgnoreCase);
+
+        _ = UiDispatch.RunThenReport(
+            () => (Health: ReadHealth(), Findings: ReadFindings(batteries)),
+            tail =>
+            {
+                _health = tail.Health;
+                if (tail.Findings is { } read)
+                    PublishFindings(read);
+                UpdateDeviceMenuItems();
+            },
+            // Neither read throws for a device that is missing - that is a
+            // reading, not a fault - so this is an unreadable machine, and
+            // the last known state stands until a read succeeds.
+            ex => Logger.Log($"DRIVER_ACTION_TAIL_FAIL err={ex.Message}"),
+            UiDispatch.ToUiThread);
     }
 
     // The advice row: the short form in the menu, the full paragraph on click.
@@ -2454,7 +2789,7 @@ internal sealed class TrayApp : IDisposable
     /// announced twice or swallowed.
     /// </summary>
     /// <remarks>
-    /// RunDriverActionAsync only toasts thrown exceptions, and the flip never
+    /// DriverActionFailed only toasts thrown exceptions, and the flip never
     /// throws - it reports refusals and failures as outcomes. A discarded result
     /// is therefore a failure the user would never hear about, which is exactly
     /// what the old queue protocol did.
@@ -2464,12 +2799,12 @@ internal sealed class TrayApp : IDisposable
         Logger.Log($"MODE_FLIP_UI outcome={result.Outcome} percent={result.Percent} "
             + $"restored={result.RestoredToModeB} detail={result.Detail}");
 
-        // Null once the WPF host has shut down: a normal exit race, and the
-        // verbatim outcome is already in the log above either way.
-        var dispatcher = System.Windows.Application.Current?.Dispatcher;
-        if (dispatcher is null)
-            return;
-        dispatcher.Invoke(() =>
+        // The one seam, and the same drop this used to spell out for itself:
+        // Application.Current is null once the WPF host has shut down, a
+        // normal exit race, and the verbatim outcome is already in the log
+        // above either way. This is called from inside a marshal hop, so the
+        // Invoke behind it runs the body inline rather than queueing it.
+        UiDispatch.ToUiThread(() =>
         {
             // A real percent enters by the same door a poll read uses, so the
             // tooltip, the device row and this dialog cannot state different
@@ -2496,6 +2831,10 @@ internal sealed class TrayApp : IDisposable
     // modal there would hold the tray icon off the screen until somebody
     // answered it. InvokeAsync from the dispatcher's own thread posts the work
     // and returns, so the ctor finishes and the icon appears first.
+    //
+    // Which is why it is not UiDispatch.ToUiThread: that hop is a blocking
+    // Invoke, and a blocking Invoke from the dispatcher's own thread would
+    // run this modal inline and be the very stall this is written to avoid.
     void OfferStaleModeARestore()
     {
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
@@ -2509,14 +2848,18 @@ internal sealed class TrayApp : IDisposable
                 System.Windows.Forms.MessageBoxIcon.Warning);
             if (answer != System.Windows.Forms.DialogResult.OK)
                 return;
-            _ = RunDriverActionAsync(async () =>
-            {
-                // Off the UI thread for the same reason the flip is: the
-                // restore waits on an elevated script and then re-reads the
-                // end state before it will claim anything.
-                var result = await Task.Run(ModeFlip.RestoreModeB);
-                ReportModeFlip(result, null, DeviceKind.MagicMouseV3, ModeFlip.V3Pid);
-            });
+            // Off the UI thread for the same reason the flip is: the restore
+            // waits on an elevated script and then re-reads the end state
+            // before it will claim anything.
+            StartTrayCommand(
+                TrayMenu.CommandRestoreScrollMode,
+                ModeFlip.RestoreModeB,
+                result =>
+                {
+                    ReportModeFlip(result, null, DeviceKind.MagicMouseV3, ModeFlip.V3Pid);
+                    FinishDriverAction();
+                },
+                DriverActionFailed);
         });
     }
 
@@ -2615,20 +2958,39 @@ internal sealed class TrayApp : IDisposable
 
     /// <summary>
     /// Recomputes the repair findings from a fresh device snapshot, confirms them
-    /// through the persistence gate and repaints the top-of-menu entry. Never
-    /// throws: a snapshot failure must not break the menu.
+    /// through the persistence gate and repaints the top-of-menu entry, all on
+    /// the calling thread. Never throws: a snapshot failure must not break the
+    /// menu.
     /// </summary>
     void RefreshFindings()
     {
-        IReadOnlyList<RepairFinding> raw;
-        IReadOnlyList<DeviceSnapshot> snapshots;
+        if (ReadFindings(_lastBatteryByPid) is { } read)
+            PublishFindings(read);
+    }
+
+    // One device sweep and the plan made from it - everything RefreshFindings
+    // does before it touches the menu. Split out because it is the slow half
+    // and the half that needs no particular thread: the sweep walks every
+    // catalogued PID in the registry, and FinishDriverAction runs it on a
+    // worker so a driver action's tail stops holding the message pump.
+    //
+    // Null is a read that threw, which is NOT an empty reading: see the log
+    // line below.
+    readonly record struct FindingsRead(
+        IReadOnlyList<RepairFinding> Raw, IReadOnlyList<DeviceSnapshot> Snapshots);
+
+    // lastBatteryByPid is passed in rather than read from the field, because
+    // the field is a plain Dictionary the poller writes on the UI thread:
+    // a caller running this anywhere else hands in its own copy.
+    FindingsRead? ReadFindings(IReadOnlyDictionary<string, int> lastBatteryByPid)
+    {
         try
         {
             // The reader cannot read a battery itself - the percent arrives as a
             // pushed HID input report the poller owns - so the tray hands it the
             // sentinels it already has.
-            snapshots = DeviceSnapshotReader.Read(_config, _lastBatteryByPid);
-            raw = RepairPlanner.Plan(snapshots);
+            var snapshots = DeviceSnapshotReader.Read(_config, lastBatteryByPid);
+            return new FindingsRead(RepairPlanner.Plan(snapshots), snapshots);
         }
         catch (Exception ex)
         {
@@ -2639,8 +3001,15 @@ internal sealed class TrayApp : IDisposable
             // last known state stands until a read succeeds, and this line is
             // how that is audited.
             Logger.Log($"REPAIR_FINDINGS_FAIL err={ex.Message}");
-            return;
+            return null;
         }
+    }
+
+    // The other half, and the half that has to be on the UI thread: it writes
+    // the fields the menu renders from and repaints the top-of-menu row.
+    void PublishFindings(FindingsRead read)
+    {
+        var (raw, snapshots) = read;
 
         // Nothing reaches _findings - and so nothing reaches the menu row, the
         // device sub-rows, the toasts or the guided dialogs - until the gate has
@@ -2658,8 +3027,8 @@ internal sealed class TrayApp : IDisposable
         // refresh cadence is unchanged - but the reading itself runs on the
         // thread pool and publishes back. A read that fails leaves the
         // previous configuration facts standing rather than answering "all
-        // checks passed" from no evidence, the same rule the early return
-        // above follows for a failed snapshot read.
+        // checks passed" from no evidence, the same rule ReadFindings follows
+        // when the snapshot read throws.
         BeginConfigFactsRead();
 
         try
@@ -2887,7 +3256,10 @@ internal sealed class TrayApp : IDisposable
     //
     // Both readings cross together because they are read together: the
     // configuration section and the device rows are repainted from the one
-    // trip the refresh already pays for.
+    // trip the refresh already pays for. Not UiDispatch.ToUiThread for the
+    // same reason as the startup offer: this is a repaint the poller posts
+    // and walks away from, and the seam's Invoke would hold the poll thread
+    // until the pump got to it.
     void PublishConfigFacts(
         IReadOnlyList<ConfigFact>? facts, IReadOnlyDictionary<string, StockFacts>? stock)
     {
@@ -3329,8 +3701,8 @@ internal sealed class TrayApp : IDisposable
 
     // Measurement runs off the dispatcher - two ten-second windows plus dialogs
     // would otherwise freeze the tray - and every dialog is marshalled back,
-    // with the same dispatcher-is-gone early-out the repair apply path uses
-    // (StartRepairApply, :3340-3345). A probe that resolves after the UI has
+    // with the same dispatcher-is-gone early-out the repair apply path takes
+    // through UiDispatch.ToUiThread. A probe that resolves after the UI has
     // gone logs and drops.
     // Exactly one probe at a time, because the tray stays clickable throughout:
     // see ScrollProbeGate.
@@ -3649,46 +4021,58 @@ internal sealed class TrayApp : IDisposable
         }
 
         Logger.Log($"REPAIR_APPLY_START pid={pid} problem={problem} service={service}");
-        _ = Task.Run(() =>
-        {
-            RepairResult result;
-            try
+        // Through the table like every other blocking click: the row's
+        // ceiling is DeviceRepair.ElevatedCeiling, which is what the elevated
+        // step plus its sidecar poll can really take, and the gate it takes is
+        // what stops a second repair - or a driver install - running beside
+        // this one.
+        StartTrayCommand<(RepairResult Result, bool? InStack)>(
+            TrayMenu.CommandRepairApply,
+            () =>
             {
-                result = DeviceRepair.Apply(pid, service);
-            }
-            catch (Exception ex)
-            {
-                // Thrown before anything elevated ran: an invalid request or a
-                // temp script that could not be written.
-                Logger.Log($"REPAIR_APPLY_FAIL pid={pid} err={ex.Message}");
-                result = DeviceRepair.NotLaunched();
-            }
-
-            // For FilterNotInStack, Ok only means the script's sc query poll saw RUNNING, which
-            // the finding never claimed was false: the fault is attachment, not the service.
-            // Attachment is the only honest proof, so re-read it here, still off the
-            // UI thread (registry plus one CM property query).
-            bool? inStack = null;
-            if (result.Succeeded && problem == RepairProblem.FilterNotInStack)
-            {
+                RepairResult result;
                 try
                 {
-                    inStack = DeviceSnapshotReader.ReadPid(pid, _config).FilterInStack;
+                    result = DeviceRepair.Apply(pid, service);
                 }
                 catch (Exception ex)
                 {
-                    Logger.Log($"REPAIR_VERIFY_FAIL pid={pid} err={ex.Message}");
+                    // Thrown before anything elevated ran: an invalid request or a
+                    // temp script that could not be written.
+                    Logger.Log($"REPAIR_APPLY_FAIL pid={pid} err={ex.Message}");
+                    result = DeviceRepair.NotLaunched();
                 }
-            }
 
-            var dispatcher = System.Windows.Application.Current?.Dispatcher;
-            if (dispatcher is null)
+                // For FilterNotInStack, Ok only means the script's sc query poll saw RUNNING, which
+                // the finding never claimed was false: the fault is attachment, not the service.
+                // Attachment is the only honest proof, so re-read it here, still off the
+                // UI thread (registry plus one CM property query).
+                bool? inStack = null;
+                if (result.Succeeded && problem == RepairProblem.FilterNotInStack)
+                {
+                    try
+                    {
+                        inStack = DeviceSnapshotReader.ReadPid(pid, _config).FilterInStack;
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.Log($"REPAIR_VERIFY_FAIL pid={pid} err={ex.Message}");
+                    }
+                }
+
+                // Written here, off the UI thread, because the hop that
+                // carries it can be dropped when the host is already gone.
+                Logger.Log($"REPAIR_APPLY_OUTCOME pid={pid} outcome={DeviceRepair.LogToken(result)}");
+                return (result, inStack);
+            },
+            answer => OnRepairApplied(pid, answer.Result, problem, answer.InStack),
+            ex =>
             {
-                Logger.Log($"REPAIR_APPLY_RESULT pid={pid} outcome={DeviceRepair.LogToken(result)} ui=gone");
-                return;
-            }
-            dispatcher.Invoke(() => OnRepairApplied(pid, result, problem, inStack));
-        });
+                // Apply catches its own failures above, so this is a refusal
+                // raised before the script ran. The user still gets told.
+                Logger.Log($"REPAIR_APPLY_REFUSED pid={pid} err={ex.Message}");
+                OnRepairApplied(pid, DeviceRepair.NotLaunched(), problem, null);
+            });
     }
 
     void OnRepairApplied(string pid, RepairResult result, RepairProblem problem, bool? inStack)
@@ -3895,29 +4279,38 @@ internal sealed class TrayApp : IDisposable
     void StartStaleFilterRemoval(string pid, string keep, string[] remove)
     {
         Logger.Log($"REPAIR_STALE_START pid={pid} keep={keep} remove={string.Join(",", remove)}");
-        // Elevated registry edit plus restart-device and the sidecar poll can take minutes.
-        _ = Task.Run(() =>
-        {
-            RepairResult result;
-            try
+        // Elevated registry edit plus restart-device and the sidecar poll can
+        // take minutes, which is the row's ceiling, so this goes through the
+        // table and takes the same one-at-a-time gate as every other click
+        // that elevates.
+        StartTrayCommand(
+            TrayMenu.CommandStaleFilterRemoval,
+            () =>
             {
-                result = DeviceRepair.ApplyRemoveStaleFilters(pid, keep, remove);
-            }
-            catch (Exception ex)
+                RepairResult result;
+                try
+                {
+                    result = DeviceRepair.ApplyRemoveStaleFilters(pid, keep, remove);
+                }
+                catch (Exception ex)
+                {
+                    // Thrown before anything elevated ran, so no key was touched.
+                    Logger.Log($"REPAIR_STALE_APPLY_FAIL pid={pid} err={ex.Message}");
+                    result = DeviceRepair.NotLaunched();
+                }
+                // Off the UI thread, because the hop that carries it can be
+                // dropped when the host has already gone.
+                Logger.Log($"REPAIR_STALE_OUTCOME pid={pid} outcome={DeviceRepair.LogToken(result)}");
+                return result;
+            },
+            result => OnStaleFilterRemoved(pid, result),
+            ex =>
             {
-                // Thrown before anything elevated ran, so no key was touched.
-                Logger.Log($"REPAIR_STALE_APPLY_FAIL pid={pid} err={ex.Message}");
-                result = DeviceRepair.NotLaunched();
-            }
-
-            var dispatcher = System.Windows.Application.Current?.Dispatcher;
-            if (dispatcher is null)
-            {
-                Logger.Log($"REPAIR_STALE_RESULT pid={pid} outcome={DeviceRepair.LogToken(result)} ui=gone");
-                return;
-            }
-            dispatcher.Invoke(() => OnStaleFilterRemoved(pid, result));
-        });
+                // ApplyRemoveStaleFilters catches its own failures above, so
+                // this is a refusal raised before the script ran.
+                Logger.Log($"REPAIR_STALE_REFUSED pid={pid} err={ex.Message}");
+                OnStaleFilterRemoved(pid, DeviceRepair.NotLaunched());
+            });
     }
 
     void OnStaleFilterRemoved(string pid, RepairResult result)
@@ -4010,7 +4403,8 @@ internal sealed class TrayApp : IDisposable
         {
             // Same rule as the radio it routes to: the choice is remembered
             // only once the install is confirmed.
-            _ = RunDriverActionAsync(
+            RunDriverAction(
+                TrayMenu.CommandV3KmdfInstall,
                 () => OfferThenRemember(
                     Config.Driver0323Kmdf, () => DriverInstaller.OfferV3KmdfInstallAsync()));
             return;
@@ -4018,19 +4412,23 @@ internal sealed class TrayApp : IDisposable
 
         if (DriverInstaller.IsTrackpadV1BootCampPid(pid))
         {
-            RunDriverAction(() => DriverInstaller.OfferTrackpadV1BootCamp(pid));
+            RunDriverAction(
+                TrayMenu.CommandTrackpadV1BootCampPage,
+                () => DriverInstaller.OfferTrackpadV1BootCamp(pid));
             return;
         }
 
         if (Array.Exists(DriverHealthChecker.AppleFilterPids, p => TrayMenu.PidEq(p, pid)))
         {
-            RunDriverAction(DriverInstaller.OfferV1V2ScrollFix);
+            RunDriverAction(
+                TrayMenu.CommandV1V2BootCampPage, DriverInstaller.OfferV1V2ScrollFix);
             return;
         }
 
         if (DriverHealthChecker.IsKeyboardPid(pid))
         {
-            RunDriverAction(DriverInstaller.OfferKeyboardSdpPatch);
+            RunDriverAction(
+                TrayMenu.CommandFixBatteryReads, DriverInstaller.OfferKeyboardSdpPatch);
             return;
         }
 
