@@ -257,7 +257,7 @@ public class MouseBatteryDeviceTests
     // F4. Three failed HidD_GetInputReport attempts are the same hardware symptom on both
     // mouse read paths, and the contract files "the HID read itself failed" under -2. Today
     // the v3 path answers -2 and the split path answers -1, so the same wedged interface
-    // ranks differently in AdaptivePoller.BestReading depending on which path read it. Both
+    // ranks differently in AdaptivePoller.ReadDevice depending on which path read it. Both
     // must be -2, while keeping their distinct log markers.
     [Theory]
     [InlineData(true, "MOUSE_RID90_FAILED")]

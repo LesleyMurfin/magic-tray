@@ -11,8 +11,9 @@ internal static class DeviceRegistry
     /// interface PATH, not one per physical device. The multiplicity is deliberate: a single
     /// mouse exposes several interfaces that pass the same gate and only some of them answer
     /// a battery read, so every candidate is handed to AdaptivePoller, which groups by
-    /// DeviceName and takes the FIRST interface in the group that answers with a real
-    /// percentage, ranking only the failure sentinels when none does. Only identical path
+    /// DeviceName and takes the first interface that answers with a real percentage in
+    /// AdaptivePoller.ReadDevice's rotated scan order, skipping paths WedgeTracker is backing
+    /// off, and ranking only the failure sentinels when none answers. Only identical path
     /// strings collapse.
     /// Matching priority: mouse VID/PID checked first, then keyboard VID/PID.
     /// </summary>
@@ -41,13 +42,16 @@ internal static class DeviceRegistry
         // DeviceSnapshotReader - and neither one is collection-aware.)
         //
         // Discovery cannot tell which interface is which without reading, so it keeps them
-        // all and AdaptivePoller picks the winner: it groups by DeviceName and returns the
-        // FIRST interface that answers with a real percentage, ranking only the two failure
-        // sentinels when none does, -2 over -1 (AdaptivePoller.BestReading). That scan has
-        // three exits and the two that are not an answer are cost bounds: the first read that
-        // times out, which is the wedged-interface case, and a cumulative per-group budget
-        // checked before each interface is launched. Checked BEFORE, which is why the budget
-        // alone is not the ceiling: a read launched while the accumulated spend is a hair
+        // all and AdaptivePoller picks the winner: it groups by DeviceName and
+        // AdaptivePoller.ReadDevice returns the first interface that answers with a real
+        // percentage, scanning from a rotated start and skipping wedge-backed-off paths, and
+        // ranking only the two failure sentinels when none does, -2 over -1 (the shared
+        // ScanEndsHere). That scan has three exits and the two that are not an answer are cost
+        // bounds: the first read that times out, which is the wedged-interface case, and a
+        // cumulative per-group budget checked before each interface is launched. A path the
+        // wedge backoff holds is not launched at all, so it spends neither. Checked BEFORE
+        // each launch, which is why the budget alone is not the ceiling: a read launched
+        // while the accumulated spend is a hair
         // under AdaptivePoller.DeviceGroupBudget still gets its whole per-read budget on top.
         // So the true worst case for one group on one tick is DeviceGroupBudget plus one
         // DeviceReadTimeout - 10 s at today's values - whatever the group size is and whichever
@@ -63,7 +67,7 @@ internal static class DeviceRegistry
         // MouseBatteryDevice.IsRealLevel, and each logs the rejected zero under its own marker
         // (MOUSE_BATTERY_ZERO, KB_BATTERY_ZERO, LOGI_BATTERY_ZERO) rather than a blocked-read
         // marker. All three implementations need that floor because a real 0 outranks -2 and -1
-        // in AdaptivePoller.BestReading and ends its scan, so without it a dead interface
+        // in AdaptivePoller.ReadDevice and ends its scan, so without it a dead interface
         // answering zero would beat the live interface's failure sentinel.
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var path in paths)
@@ -75,8 +79,8 @@ internal static class DeviceRegistry
             // Renamed from DISCOVER_SKIP_DUPLICATE: that marker used to cover skipped
             // transports and extra interfaces as well, which is no longer what happens.
             // This one fires only for a repeated path string, and only below TryClassify so
-            // that only a path that really classified as an Apple battery interface is
-            // reported - a repeated dock or non-Apple keyboard path writes nothing.
+            // that only a path that really became a device is reported - a repeated dock or
+            // unmatched keyboard path writes nothing.
             if (!seenPaths.Add(path))
             {
                 Logger.Log($"DISCOVER_SKIP_SAME_PATH pid={ExtractPid(path)} path={path}");

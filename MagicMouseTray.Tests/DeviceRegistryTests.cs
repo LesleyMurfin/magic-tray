@@ -9,7 +9,7 @@ namespace MagicMouseTray.Tests;
 // col02 interface; the one discovery kept answered [90 00 00] forever, so the tray showed
 // "Battery unavailable" while the mouse itself was fine. AdaptivePoller groups by DeviceName
 // and returns the first interface in the group that answers with a real percentage, ranking
-// only the failure sentinels - -2 over -1 - when none does (AdaptivePoller.BestReading), so it
+// only the failure sentinels - -2 over -1 - when none does (AdaptivePoller.ReadDevice), so it
 // only needs the candidates to reach it.
 public class DeviceRegistryTests
 {
@@ -81,7 +81,7 @@ public class DeviceRegistryTests
     // Every other MouseBatteryDevice.KnownMice row matches on vendor plus product substrings
     // alone, so with the per-PID collapse gone each HID collection of a v1/v2 mouse becomes its
     // own device. That amplification is deliberate, not an oversight: the read cost is bounded
-    // by AdaptivePoller.BestReading, which walks a DeviceName group in discovery order and
+    // by AdaptivePoller.ReadDevice, which walks a DeviceName group from a rotating start and
     // returns as soon as one interface answers a real percentage OR one read times out, so a
     // group costs at most one read budget per tick however many interfaces it holds. Without
     // the timeout exit the bound would be a fiction in exactly the case that matters: an
@@ -163,7 +163,6 @@ public class DeviceRegistryTests
 
         Assert.Equal(3, found.Count);
         Assert.Equal(new[] { "b034", "b35b", "0aba" }, found.Select(d => d.Pid).ToArray());
-        Assert.Equal(3, found.Select(d => d.Pid).Distinct(StringComparer.OrdinalIgnoreCase).Count());
         Assert.Equal(3, found.Select(d => d.DeviceName).Distinct(StringComparer.OrdinalIgnoreCase).Count());
         Assert.All(found, d =>
         {

@@ -32,14 +32,14 @@ public interface IBatteryDevice
     ///       not come back yet, or the read completed and answered with something that is not
     ///       a level
     ///   -2  device present but the battery report is not arriving at all: the capability
-    ///       is absent, the HID read call itself completed and reported failure (either mouse
-    ///       path, and the keyboard Feature path), or the read succeeded and came back zeroed
-    ///       on a path where a zeroed report IS the report not arriving (the [90 00 00] arm of
+    ///       is absent, the HID read call itself completed and reported failure on a mouse or
+    ///       keyboard read path, or the read succeeded and came back zeroed on a path where a
+    ///       zeroed report IS the report not arriving (the [90 xx 00] arm of
     ///       MouseBatteryDevice.ReadV3Rid90)
     /// The floor is 1, not 0: Apple firmware reports 1..100, so a zero is only ever
     /// seen from a dead or phantom interface. Every implementation's read path gates
     /// on the one predicate MouseBatteryDevice.IsRealLevel, because AdaptivePoller's
-    /// BestReading stops at the first real percentage it sees in an interface group:
+    /// ReadDevice stops at the first real percentage it sees in an interface group:
     /// an unfloored 0 would beat a live interface's failure sentinel, end the scan and
     /// alert at 0% on a healthy device.
     /// Which sentinel a rejected report that arrived becomes is uniform: -1 on the keyboard

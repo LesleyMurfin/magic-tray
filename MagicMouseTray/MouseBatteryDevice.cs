@@ -79,7 +79,7 @@ internal sealed class MouseBatteryDevice : IBatteryDevice
 
     // The IBatteryDevice level contract in one place. Every implementation's read path
     // asks this before returning a percentage, so the floor cannot drift per device:
-    // a real 0 would end AdaptivePoller.BestReading's scan of a group and outrank a live
+    // a real 0 would end AdaptivePoller.ReadDevice's scan of a group and outrank a live
     // interface's failure sentinel.
     internal static bool IsRealLevel(int pct) => pct is >= MinValidPercent and <= 100;
 
@@ -236,7 +236,7 @@ internal sealed class MouseBatteryDevice : IBatteryDevice
     // The sentinel for a read that never completed - three failed HidD_GetInputReport attempts -
     // on either mouse path. Both are -2: IBatteryDevice files "the HID read itself failed" under
     // -2, and the two paths are looking at the same hardware symptom, so the split path's old -1
-    // made one wedged interface rank differently in AdaptivePoller.BestReading depending only on
+    // made one wedged interface rank differently in AdaptivePoller.ReadDevice depending only on
     // which path happened to read it. The markers stay distinct because the log still has to name
     // the path that gave up: the v3 Input 0x90 read (which must never fall back to Feature 0x47)
     // or the split vendor-collection read.

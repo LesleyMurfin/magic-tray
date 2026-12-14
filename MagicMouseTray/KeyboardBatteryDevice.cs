@@ -179,7 +179,7 @@ internal sealed class KeyboardBatteryDevice : IBatteryDevice
         // the floor is 1, because Apple firmware reports 1..100, so a read that succeeds with
         // exactly 0 came from a dead/phantom interface. The keyboard needs the floor because
         // DeviceRegistry.Discover keeps a paired keyboard's leftover USB col02 next to the live
-        // interface, and a real 0 would end AdaptivePoller.BestReading's scan of the group ahead
+        // interface, and a real 0 would end AdaptivePoller.ReadDevice's scan of the group ahead
         // of the live interface and fire the low-battery alert on a healthy keyboard. fbuf[1] is
         // a byte, so the previous >= 0 bound rejected nothing.
         var (pct, marker) = ClassifyFeatureByte(fbuf[1]);

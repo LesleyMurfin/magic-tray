@@ -76,8 +76,8 @@ internal static class BatteryAlertPolicy
             {
                 // The 0 in this pattern is unreachable from the shipping writer.
                 // lastGoodPct is only ever TrayApp.ApplyBatteryAlert's "if (pct >= 0)
-                // _lastGoodPct[name] = pct", pct comes from AdaptivePoller.BestReading,
-                // and BestReading returns a device value only when it is >= 0 - which
+                // _lastGoodPct[name] = pct", pct comes from AdaptivePoller.ReadDevice,
+                // and ReadDevice returns a device value only when it is >= 0 - which
                 // every IBatteryDevice now floors at MouseBatteryDevice.MinValidPercent
                 // (1). So in the app this value is 1..100, or int.MinValue for a name
                 // never read. The literal stays as a guard, not as live policy: Evaluate
@@ -96,7 +96,7 @@ internal static class BatteryAlertPolicy
                 // is given up is the cell that goes from above 1 straight to 0: that
                 // reads as a failed read and stays silent. Suppressing a false 0%
                 // alert on a healthy keyboard, whose leftover USB col02 sits in the
-                // same BestReading group and answers 0 (the floor note on
+                // same ReadDevice group and answers 0 (the floor note on
                 // KeyboardBatteryDevice.GetBatteryPercent), is worth more than that
                 // one-poll head start, so that is the accepted default.
                 if (lastGoodPct is 0 or 1 && !fired.Contains(EventDeath))

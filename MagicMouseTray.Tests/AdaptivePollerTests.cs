@@ -19,7 +19,7 @@ public class AdaptivePollerTests : IDisposable
 
     public void Dispose()
     {
-        // ReadBatteryGuarded abandons a timed-out read, so every blocked worker these tests
+        // InFlightBatteryReads abandons a timed-out read, so every blocked worker these tests
         // parked would stay parked for the rest of the suite - the exact cost the wedged-group
         // tests exist to bound. Release them here instead of leaking them.
         foreach (var device in _blocked)
@@ -125,14 +125,13 @@ public class AdaptivePollerTests : IDisposable
     }
 
     [Fact]
-    public void BestReading_FirstRealPercentWins_LaterInterfacesNotRead()
+    public void ReadDevice_FirstRealPercentWins_LaterInterfacesNotRead()
     {
         var unreadable = new CountingDevice(-2);
         var real = new CountingDevice(42);
         var later = new CountingDevice(77);
 
-        int best = AdaptivePoller.BestReading(
-            [unreadable, real, later], TimeSpan.FromSeconds(30));
+        int best = ScanOnce([unreadable, real, later], TimeSpan.FromSeconds(30));
 
         Assert.Equal(42, best);
         Assert.Equal(1, unreadable.Reads);
@@ -141,14 +140,13 @@ public class AdaptivePollerTests : IDisposable
     }
 
     [Fact]
-    public void BestReading_AllInterfacesFail_MinusTwoBeatsMinusOne()
+    public void ReadDevice_AllInterfacesFail_MinusTwoBeatsMinusOne()
     {
         var notFound = new CountingDevice(-1);
         var present = new CountingDevice(-2);
         var alsoNotFound = new CountingDevice(-1);
 
-        int best = AdaptivePoller.BestReading(
-            [notFound, present, alsoNotFound], TimeSpan.FromSeconds(30));
+        int best = ScanOnce([notFound, present, alsoNotFound], TimeSpan.FromSeconds(30));
 
         Assert.Equal(-2, best);
         Assert.Equal(1, notFound.Reads);
@@ -158,7 +156,7 @@ public class AdaptivePollerTests : IDisposable
         // Nothing present at all stays -1, which is what PollLoop counts three of before
         // it mints -3. Seeding best at -2 would pass every assertion above and silently
         // retire the -3 escalation for every device.
-        Assert.Equal(-1, AdaptivePoller.BestReading(
+        Assert.Equal(-1, ScanOnce(
             [new CountingDevice(-1), new CountingDevice(-1)], TimeSpan.FromSeconds(30)));
     }
 
@@ -167,14 +165,13 @@ public class AdaptivePollerTests : IDisposable
     // MouseBatteryDevice.MinValidPercent: an unfloored zero from a dead interface
     // would end the group here and be reported as the device's level.
     [Fact]
-    public void BestReading_RealZeroCountsAsAnAnswer_AndOutranksUnreadable()
+    public void ReadDevice_RealZeroCountsAsAnAnswer_AndOutranksUnreadable()
     {
         var present = new CountingDevice(-2);
         var zero = new CountingDevice(0);
         var notFound = new CountingDevice(-1);
 
-        int best = AdaptivePoller.BestReading(
-            [present, zero, notFound], TimeSpan.FromSeconds(30));
+        int best = ScanOnce([present, zero, notFound], TimeSpan.FromSeconds(30));
 
         Assert.Equal(0, best);
         Assert.Equal(1, present.Reads);
@@ -192,11 +189,11 @@ public class AdaptivePollerTests : IDisposable
     // Driven through the injected launcher rather than three real blocked workers: the old
     // version spent a 250 ms budget per interface and proved "never read" by inspecting a
     // ManualResetEventSlim the thread pool may not have reached yet - the pool dependence the
-    // comment on BestReading_TimeoutAfterUnreadable_KeepsTheMinusTwo warns about. Launched is
+    // comment on ReadDevice_TimeoutAfterUnreadable_KeepsTheMinusTwo warns about. Launched is
     // the same evidence with no pool involvement. The group budget is far larger than the reads
     // so that only the timeout exit can end this scan.
     [Fact]
-    public void BestReading_FirstTimeout_EndsTheGroup()
+    public void ReadDevice_FirstTimeout_EndsTheGroup()
     {
         var launcher = new RecordingLauncher();
         var group = new IBatteryDevice[]
@@ -206,7 +203,7 @@ public class AdaptivePollerTests : IDisposable
             ScriptedDevice.Answers(Col(3), 70),
         };
 
-        int best = AdaptivePoller.BestReading(
+        int best = ScanOnce(
             group, TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(1), launcher.Launch);
 
         Assert.Equal(-1, best);
@@ -263,14 +260,19 @@ public class AdaptivePollerTests : IDisposable
     // (TrayMenu.ShowFixKeyboard) and RepairPlanner rule 2d, so a wedged read reporting -2 would
     // tell the user their pairing record is broken on the evidence of a driver that hung. This
     // device would answer 70 if it ever got there.
+    //
+    // It is also the only test left that drives the real read path, so it pins the timeout exit
+    // there as well: the interface behind the wedged one is never read.
     [Fact]
-    public void BestReading_TimedOutRead_IsNotFound_NotReportNotExposed()
+    public void ReadDevice_TimedOutRead_IsNotFound_NotReportNotExposed()
     {
         var wedged = NewBlockingDevice(70);
+        var behind = new CountingDevice(55);
 
-        int best = AdaptivePoller.BestReading([wedged], TimeSpan.FromMilliseconds(250));
+        int best = ScanOnce([wedged, behind], TimeSpan.FromMilliseconds(250));
 
         Assert.Equal(-1, best);
+        Assert.Equal(0, behind.Reads);
     }
 
     // Ending the group at the timeout must not throw away what the group already established: an
@@ -284,7 +286,7 @@ public class AdaptivePollerTests : IDisposable
     // Windows CI caught exactly that. The scripted launcher removes the pool from the question
     // entirely, which is the only fix that does not trade wall time for flakiness.
     [Fact]
-    public void BestReading_TimeoutAfterUnreadable_KeepsTheMinusTwo()
+    public void ReadDevice_TimeoutAfterUnreadable_KeepsTheMinusTwo()
     {
         var launcher = new RecordingLauncher();
         var group = new IBatteryDevice[]
@@ -294,7 +296,7 @@ public class AdaptivePollerTests : IDisposable
             ScriptedDevice.Answers(Col(3), 55),
         };
 
-        int best = AdaptivePoller.BestReading(
+        int best = ScanOnce(
             group, TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(1), launcher.Launch);
 
         Assert.Equal(-2, best);
@@ -305,12 +307,12 @@ public class AdaptivePollerTests : IDisposable
     // stop and the live interface behind it must still be read. Discovery deliberately keeps a
     // device's dead collections next to its live one, and the live one is often not first.
     [Fact]
-    public void BestReading_ThrowingInterface_DoesNotEndTheGroup()
+    public void ReadDevice_ThrowingInterface_DoesNotEndTheGroup()
     {
         var throwing = new ThrowingDevice();
         var real = new CountingDevice(63);
 
-        int best = AdaptivePoller.BestReading([throwing, real], TimeSpan.FromSeconds(30));
+        int best = ScanOnce([throwing, real], TimeSpan.FromSeconds(30));
 
         Assert.Equal(63, best);
         Assert.Equal(1, throwing.Reads);
@@ -324,7 +326,7 @@ public class AdaptivePollerTests : IDisposable
     // fourth interface here would answer a real percentage, so returning -1 is the proof that the
     // deadline stopped the scan and not some other exit.
     [Fact]
-    public void BestReading_GroupBudgetSpent_StopsBeforeLaunchingTheNextInterface()
+    public void ReadDevice_GroupBudgetSpent_StopsBeforeLaunchingTheNextInterface()
     {
         var launcher = new RecordingLauncher();
         var group = new IBatteryDevice[]
@@ -335,7 +337,7 @@ public class AdaptivePollerTests : IDisposable
             ScriptedDevice.Answers(Col(4), 61, seconds: 4),
         };
 
-        int best = AdaptivePoller.BestReading(
+        int best = ScanOnce(
             group, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5), launcher.Launch);
 
         Assert.Equal(-1, best);
@@ -349,7 +351,7 @@ public class AdaptivePollerTests : IDisposable
     // sole trigger for RepairPlanner rule 2d and the elevated keyboard SDP offer) and running out
     // of wall clock establishes nothing that could demote it to -1.
     [Fact]
-    public void BestReading_GroupBudgetSpent_KeepsTheMinusTwoAlreadySeen()
+    public void ReadDevice_GroupBudgetSpent_KeepsTheMinusTwoAlreadySeen()
     {
         var launcher = new RecordingLauncher();
         var group = new IBatteryDevice[]
@@ -359,7 +361,7 @@ public class AdaptivePollerTests : IDisposable
             ScriptedDevice.Answers(Col(3), -1, seconds: 3),
         };
 
-        int best = AdaptivePoller.BestReading(
+        int best = ScanOnce(
             group, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5), launcher.Launch);
 
         Assert.Equal(-2, best);
@@ -367,11 +369,11 @@ public class AdaptivePollerTests : IDisposable
     }
 
     // An unbounded group budget must mean unbounded, including TimeSpan.MaxValue: that is the
-    // value the 2-arg overload stands for, and it is what the poll loop's other call sites keep
-    // meaning. A deadline computed as "now + budget" overflows on MaxValue and would turn every
-    // one of those call sites into a throw inside the cycle guard.
+    // value a scan with no deadline is given, and it is what every call site that does not mean
+    // to bound the group keeps meaning. A deadline computed as "now + budget" overflows on
+    // MaxValue and would turn every one of those call sites into a throw inside the cycle guard.
     [Fact]
-    public void BestReading_UnboundedGroupBudget_ReadsEveryInterfaceHoweverLongTheyTake()
+    public void ReadDevice_UnboundedGroupBudget_ReadsEveryInterfaceHoweverLongTheyTake()
     {
         var launcher = new RecordingLauncher();
         var group = new IBatteryDevice[]
@@ -382,16 +384,16 @@ public class AdaptivePollerTests : IDisposable
             ScriptedDevice.Answers(Col(4), 61, seconds: 3600),
         };
 
-        int best = AdaptivePoller.BestReading(
+        int best = ScanOnce(
             group, TimeSpan.FromSeconds(5), TimeSpan.MaxValue, launcher.Launch);
 
         Assert.Equal(61, best);
         Assert.Equal(new[] { Col(1), Col(2), Col(3), Col(4) }, launcher.Launched);
 
-        // Same group, same meaning, through the overload the eight existing call sites use.
+        // Same group, same meaning, through the real read path.
         var unreadable = new CountingDevice(-2);
         var live = new CountingDevice(61);
-        Assert.Equal(61, AdaptivePoller.BestReading(
+        Assert.Equal(61, ScanOnce(
             [new CountingDevice(-1), unreadable, new CountingDevice(-1), live],
             TimeSpan.FromSeconds(30)));
         Assert.Equal(1, unreadable.Reads);
@@ -1048,6 +1050,51 @@ public class AdaptivePollerTests : IDisposable
         Assert.Equal(1, poller.LoopStarts);
     }
 
+    // F13. Start() used to call PollLoop directly. A bare call runs the loop body on the
+    // CALLER's thread up to its first await and resumes it on SynchronizationContext.Current,
+    // and the caller is TrayApp's constructor inside App.OnStartup - the WPF dispatcher thread.
+    // Every cycle then ran on the user-interface thread, including the blocking per-read wait,
+    // and Dispose's _pollTask.Wait could only time out, because the continuation it waits for
+    // needs the very thread it is blocking.
+    //
+    // A context that accepts posts and never runs them is that thread as seen from inside such
+    // a wait. The loop must reach discovery anyway, and on another thread: that is the whole of
+    // the "BatteryChanged is raised from a thread-pool thread" contract.
+    [Fact]
+    public void Start_UnderACapturingSynchronizationContext_RunsTheLoopOffTheCallersThread()
+    {
+        var prior = SynchronizationContext.Current;
+        var blocked = new BlockedSynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(blocked);
+        try
+        {
+            int callerThread = Environment.CurrentManagedThreadId;
+            int loopThread = 0;
+            var reached = new ManualResetEventSlim(false);
+            using var poller = new AdaptivePoller(
+                Config.Load(_path),
+                _ =>
+                {
+                    loopThread = Environment.CurrentManagedThreadId;
+                    reached.Set();
+                    return Array.Empty<IBatteryDevice>();
+                },
+                DropLogLine);
+
+            poller.Start();
+
+            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
+            Assert.NotEqual(callerThread, loopThread);
+            // Nothing was posted back to the caller either, so no later resumption can land
+            // there: inside Task.Run the current context is null for the loop's whole life.
+            Assert.Equal(0, blocked.Posts);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(prior);
+        }
+    }
+
     // F2. The signal replaces the second PollLoop, so the poll loop's correctness is now this
     // object's. A signal must be remembered until the loop next waits (a refresh arriving while
     // the loop is mid-cycle must not be lost), and it must auto-reset so one refresh buys exactly
@@ -1135,16 +1182,16 @@ public class AdaptivePollerTests : IDisposable
     //             covers the loop completely.
     //   log:      the cycle logs POLL_SCHEDULED unconditionally and POLL_CYCLE_ERROR on any
     //             throw, and RefreshNow's fifth signal logs REFRESH_SIGNAL_COALESCED, so
-    //             without this the three tests append to the real
+    //             without this these tests append to the real
     //             %APPDATA%\MagicMouseTray\debug.log of whoever runs them.
     //
     // Everything else is the production article: the real _pollTask, the real Start guard, the
     // real cancellation. Nothing the fakes see is asserted on, deliberately - the cycle body
     // runs on a thread-pool thread, so whether it had reached discovery before the assertion is
     // a race, and the fakes exist so that the answer cannot matter rather than so that it can be
-    // measured. That is also why these tests need no sleep and no wait: LoopStarts is
-    // incremented before PollLoop's first await, so Start() has published it by the time it
-    // returns.
+    // measured. That is also why these tests need no sleep and no wait: Start() increments
+    // LoopStarts itself, before it hands the loop to the thread pool, so the count is published
+    // by the time it returns.
     AdaptivePoller NewHermeticPoller() =>
         new(Config.Load(_path), DiscoverNothing, DropLogLine);
 
@@ -1160,6 +1207,23 @@ public class AdaptivePollerTests : IDisposable
     // from the cycle's own thread, so which of them exist at any point in the test is a race.
     static void DropLogLine(string line) { }
 
+    // One scan of one device's interfaces from a fresh rotation state and no wedge backoff -
+    // the shape ReadDevice has on a device's first tick, which is where the ranking and the
+    // three exits are easiest to pin. ReadDevice has no default launcher (the poll loop's
+    // reader is retained state, not a convenience), so a scan that means to exercise the real
+    // read path gets one whose log is dropped rather than appended to the real
+    // %APPDATA%\MagicMouseTray\debug.log of whoever runs the suite.
+    static int ScanOnce(IReadOnlyList<IBatteryDevice> group, TimeSpan perRead) =>
+        ScanOnce(group, perRead, TimeSpan.MaxValue);
+
+    static int ScanOnce(
+        IReadOnlyList<IBatteryDevice> group, TimeSpan perRead, TimeSpan groupBudget,
+        ReadLauncher? launcher = null) =>
+        AdaptivePoller.ReadDevice(
+            "Magic Mouse", group, perRead, groupBudget,
+            new Dictionary<string, ScanState>(StringComparer.OrdinalIgnoreCase),
+            wedges: null, launcher ?? new InFlightBatteryReads(DropLogLine).Read);
+
     // A device's start index before it has ever been stored is 0: the first tick reads discovery
     // order, which is what every call site assumes.
     static int StartOf(Dictionary<string, ScanState> scanStart, string name) =>
@@ -1174,6 +1238,23 @@ public class AdaptivePollerTests : IDisposable
         var device = new BlockingDevice(pct);
         _blocked.Add(device);
         return device;
+    }
+
+    // A SynchronizationContext that accepts work and never runs it - the dispatcher thread of a
+    // tray that is blocked inside Dispose. It must be a SUBCLASS: Task.Yield() posts only when
+    // SynchronizationContext.Current is of a derived type, so the base class would silently
+    // behave like no context at all and prove nothing.
+    sealed class BlockedSynchronizationContext : SynchronizationContext
+    {
+        int _posts;
+
+        internal int Posts => Volatile.Read(ref _posts);
+
+        public override void Post(SendOrPostCallback d, object? state) =>
+            Interlocked.Increment(ref _posts);
+
+        public override void Send(SendOrPostCallback d, object? state) =>
+            Interlocked.Increment(ref _posts);
     }
 
     // One HID interface whose read does not answer inside the budget, standing in for the
@@ -1219,7 +1300,7 @@ public class AdaptivePollerTests : IDisposable
     }
 
     // One HID interface of one device, returning a fixed reading and counting how often
-    // it was read, so a test can pin which interfaces BestReading actually touched.
+    // it was read, so a test can pin which interfaces a scan actually touched.
     sealed class CountingDevice : IBatteryDevice
     {
         readonly int _pct;

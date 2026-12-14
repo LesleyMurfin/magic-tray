@@ -75,8 +75,8 @@ internal sealed class AdaptivePoller : IDisposable
     readonly List<IBatteryDevice> _groupBuffer = new();
     readonly List<string> _livePaths = new();
 
-    // How many times PollLoop has been entered. One, for the poller's lifetime — the property
-    // exists so that invariant is checkable rather than merely intended.
+    // How many times Start() has launched PollLoop. One, for the poller's lifetime — the
+    // property exists so that invariant is checkable rather than merely intended.
     internal int LoopStarts => Volatile.Read(ref _loopStarts);
 
 
@@ -127,65 +127,9 @@ internal sealed class AdaptivePoller : IDisposable
         _refresh = new RefreshSignal(_log);
     }
 
-    // Standalone scan helpers own a reader for that scan. The production loop passes _reads.Read
-    // explicitly, retaining outstanding native calls across cycles, refreshes and rediscovery.
-    // Reads a group's HID collections in the order given and returns the first real percentage,
-    // or, when none answers, the better of the two failure sentinels. Discovery returns one
-    // device per interface path and no longer collapses a PID's collections; DeviceRegistry
-    // .TryClassify gates on a collection only for MagicMouseV3 and for keyboards, so 030D, 0269,
-    // 0310 and the trackpads contribute every collection they expose and the group size is
-    // unbounded, which is why the scan needs exits and why all three of them are cost bounds.
-    //
-    // First real answer wins: any percentage in 1-100 is the battery level, so a second live
-    // collection could only substitute a different equally-real number at the cost of another
-    // read. When two live collections of one device disagree the winner is therefore the first
-    // one that answers, in discovery order.
-    //
-    // First timeout also wins, and this is the exit the motivating failure needs. An interface
-    // answering [90 00 00] forever yields -2 or -1, never >= 0, so before this exit the whole
-    // group was read on every tick: measured at 3 x budget and 3 permanently parked workers per
-    // tick for one wedged 3-interface device. One timeout proves only that THIS interface is not
-    // answering, not that the device is not answering - but it has already cost a worker we can
-    // never get back, so continuing multiplies both costs by the interface count, forever.
-    // Stopping here therefore hides every interface behind a wedged one for the whole of this
-    // scan, which is only acceptable because the scan order is not the same twice: ReadDevice
-    // rotates it. This method reads exactly the order it is given.
-    //
-    // The group budget is the third exit and the only one that bounds a group in which nothing
-    // goes wrong: N interfaces that each answer slowly but inside their per-read budget used to
-    // cost N x that budget. It is checked BEFORE each launch, never after - an interface launched
-    // past the deadline costs its whole per-read budget on top of a budget already spent, which
-    // is exactly the cost the bound exists to refuse. TimeSpan.MaxValue means unbounded, and the
-    // elapsed time is accumulated rather than compared against "now + budget" because that sum
-    // overflows on MaxValue and would throw inside the cycle guard.
-    //
-    // Returning best rather than -1 at either early exit keeps a -2 the group already established.
-    internal static int BestReading(IEnumerable<IBatteryDevice> group, TimeSpan perRead) =>
-        BestReading(group, perRead, TimeSpan.MaxValue);
-
-    internal static int BestReading(
-        IEnumerable<IBatteryDevice> group, TimeSpan perRead, TimeSpan groupBudget,
-        ReadLauncher? launcher = null)
-    {
-        launcher ??= new InFlightBatteryReads().Read;
-        int best = -1;
-        bool bounded = groupBudget != TimeSpan.MaxValue;
-        var spent = TimeSpan.Zero;
-
-        foreach (var device in group)
-        {
-            if (bounded && spent >= groupBudget) break;
-
-            var read = launcher(device, perRead);
-            if (bounded) spent += read.Took;
-            if (ScanEndsHere(read, ref best)) return best;
-        }
-        return best;
-    }
-
     // Ranks one guarded read against the group's running best and says whether the scan ends
-    // here. Both scan shapes - BestReading's plain sequence and ReadDevice's rotating index loop -
-    // go through this, so the ranking and the exits cannot drift apart between them.
+    // here. There is one scan in this file - ReadDevice's rotating index loop - and this is
+    // where its ranking and its answer/timeout exits live.
     static bool ScanEndsHere(GuardedRead read, ref int best)
     {
         if (read.Pct >= 0)
@@ -200,8 +144,37 @@ internal sealed class AdaptivePoller : IDisposable
         return read.TimedOut;
     }
 
-    // One device's interfaces, read in a rotating order. The scan ends at the first timeout
-    // (ScanEndsHere), which bounds the tick but makes the scan order load-bearing. Discover
+    // One device's interfaces, read in a rotating order: the one scan this poller has. It
+    // returns the first real percentage it meets, or, when none answers, the better of the two
+    // failure sentinels. Discovery returns one device per interface path and no longer collapses
+    // a PID's collections; DeviceRegistry.TryClassify gates on a collection only for
+    // MagicMouseV3 and for keyboards, so 030D, 0269, 0310 and the trackpads contribute every
+    // collection they expose and the group size is unbounded, which is why the scan needs exits
+    // and why all three of them are cost bounds.
+    //
+    // First real answer wins: any percentage in 1-100 is the battery level, so a second live
+    // collection could only substitute a different equally-real number at the cost of another
+    // read. When two live collections of one device disagree the winner is therefore the first
+    // one that answers in the rotated order this scan uses.
+    //
+    // First timeout also wins, and this is the exit the motivating failure needs. An interface
+    // answering [90 00 00] forever yields -2 or -1, never >= 0, so before this exit the whole
+    // group was read on every tick: measured at 3 x budget and 3 permanently parked workers per
+    // tick for one wedged 3-interface device. One timeout proves only that THIS interface is not
+    // answering, not that the device is not answering - but it has already cost a worker we can
+    // never get back, so continuing multiplies both costs by the interface count, forever.
+    //
+    // The group budget is the third exit and the only one that bounds a group in which nothing
+    // goes wrong: N interfaces that each answer slowly but inside their per-read budget used to
+    // cost N x that budget. It is checked BEFORE each launch, never after - an interface launched
+    // past the deadline costs its whole per-read budget on top of a budget already spent, which
+    // is exactly the cost the bound exists to refuse. TimeSpan.MaxValue means unbounded, and the
+    // elapsed time is accumulated rather than compared against "now + budget" because that sum
+    // overflows on MaxValue and would throw inside the cycle guard.
+    //
+    // Returning best rather than -1 at either early exit keeps a -2 the group already established.
+    //
+    // Ending at the first timeout bounds the tick but makes the scan order load-bearing. Discover
     // re-derives the paths every tick and SetupDiEnumDeviceInterfaces is not documented to
     // return them in a stable order, so the index a path sits at is NOT guaranteed to be the
     // index it had last tick. What is guaranteed is that a scan which always started at index 0
@@ -261,12 +234,15 @@ internal sealed class AdaptivePoller : IDisposable
     // scanStart holds each device's next start index, stored already reduced so it cannot grow
     // without bound; the read reduces again because a device's interface count can change
     // between ticks. GroupBy never yields an empty group, so interfaces is never empty.
+    //
+    // launcher is required rather than defaulted: the poll loop passes its own _reads.Read so
+    // outstanding native calls are retained across cycles, refreshes and rediscovery, and a
+    // default that quietly built a second reader would drop that retention on the floor.
     internal static int ReadDevice(
         string name, IReadOnlyList<IBatteryDevice> interfaces, TimeSpan perRead,
         TimeSpan groupBudget, Dictionary<string, ScanState> scanStart,
-        WedgeTracker? wedges = null, ReadLauncher? launcher = null)
+        WedgeTracker? wedges, ReadLauncher launcher)
     {
-        launcher ??= new InFlightBatteryReads().Read;
         scanStart.TryGetValue(name, out var state);
         int start = state.Start % interfaces.Count;
 
@@ -363,8 +339,12 @@ internal sealed class AdaptivePoller : IDisposable
         return !oldSet.SetEquals(newSet);
     }
 
-    // Disabled PIDs stay discovered (row + checkbox) but are not HID-read,
-    // drain-tracked, or BatteryChanged — including Discover-omit pct=-1.
+    // Disabled PIDs are still discovered, but they are not HID-read, drain-tracked, or
+    // BatteryChanged — including the Discover-omit pct=-1. A row and its checkbox exist only
+    // for a PID the tray has a battery entry or an Apple catalog entry for, so a Logitech
+    // product suppressed by a legacy vendor-wide enabled_logi=false is skipped before
+    // BatteryChanged and gets no row at all (docs/ENABLE-DISABLE.md).
+    //
     // kind is optional because not every caller has one: it is read only to let a legacy
     // vendor-wide enabled_logi=false keep suppressing a Logitech product whose PID is now its
     // own - see Config.IsDeviceEnabled. The poll loop has the kind in hand at both of its call
@@ -386,7 +366,22 @@ internal sealed class AdaptivePoller : IDisposable
     internal void Start()
     {
         if (_pollTask is not null || _disposed) return;
-        _pollTask = PollLoop(_cts.Token);
+        // Counted here rather than inside PollLoop: Task.Run below means no part of the loop
+        // runs on this thread, so an increment in the loop body would not be published by the
+        // time Start() returns and the single-writer invariant would be unobservable.
+        Interlocked.Increment(ref _loopStarts);
+        // Task.Run, not a bare call. A bare call runs PollLoop on the caller's thread up to its
+        // first await, and awaits resume on SynchronizationContext.Current when one exists
+        // rather than on the pool - Task.Yield() POSTS to it. Start() is reached from TrayApp's
+        // constructor inside App.OnStartup, which WPF raises from a Dispatcher.BeginInvoke
+        // callback inside the dispatcher frame, where the current context is a
+        // DispatcherSynchronizationContext. Every cycle would then run on the UI thread,
+        // including InFlightBatteryReads.Read's blocking Wait - up to DeviceGroupBudget plus one
+        // DeviceReadTimeout per device-name group - BatteryChanged would be raised on it against
+        // the contract above, and Dispose's _pollTask.Wait would be a self-deadlock against the
+        // one thread the loop's continuations need. Inside Task.Run the current context is null,
+        // so the loop and every resumption after it stay on the thread pool.
+        _pollTask = Task.Run(() => PollLoop(_cts.Token));
     }
 
     // Asks the running loop to poll now instead of waiting out its interval. Safe to call from
@@ -417,7 +412,16 @@ internal sealed class AdaptivePoller : IDisposable
         // could not catch (an OutOfMemoryException, a Dispose racing a faulted loop) arrives the
         // same way - and a shutdown that discarded that silently is how a poll loop stops
         // polling with nothing in the log to say so.
-        try { _pollTask?.Wait(TimeSpan.FromSeconds(5)); }
+        //
+        // Both outcomes are reported, because Wait(TimeSpan) throws only on a faulted or
+        // cancelled task: a wait that simply runs out returns false, and that is the case where
+        // the loop is still inside a blocking HID read as the tray exits - exactly the silent
+        // shutdown the paragraph above refuses.
+        try
+        {
+            if (_pollTask is not null && !_pollTask.Wait(TimeSpan.FromSeconds(5)))
+                _log("POLL_DISPOSE_WAIT_TIMEOUT after=5s (loop still running at shutdown)");
+        }
         catch (Exception ex)
         {
             var root = ex.GetBaseException();
@@ -428,16 +432,11 @@ internal sealed class AdaptivePoller : IDisposable
 
     async Task PollLoop(CancellationToken ct)
     {
-        // Counted before the first await, so Start() has published it by the time it returns and
-        // a second loop would be visible immediately rather than one cycle later.
-        Interlocked.Increment(ref _loopStarts);
-
-        // Detach from the caller (TrayApp ctor via Start()) so the first cycle runs on a
-        // thread-pool thread rather than synchronously up to the first await. This honors
-        // the "BatteryChanged is raised from a thread-pool thread" contract and keeps tray startup
-        // from blocking on device I/O or re-entering a half-constructed TrayApp.
-        await Task.Yield();
-
+        // Start() runs this inside Task.Run, so this body and every resumption after an await
+        // are already on a thread-pool thread with no SynchronizationContext to capture. That is
+        // what honours the "BatteryChanged is raised from a thread-pool thread" contract and
+        // keeps tray startup off device I/O; nothing here may be made to run synchronously on
+        // the caller again.
         while (!ct.IsCancellationRequested)
         {
             // Default to the last good interval so a faulted cycle still re-polls instead of
