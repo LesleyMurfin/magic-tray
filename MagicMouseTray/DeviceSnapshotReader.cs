@@ -636,6 +636,11 @@ internal static class DeviceSnapshotReader
     static bool HasCollection(string name, string collection) =>
         name.Contains(collection, StringComparison.OrdinalIgnoreCase);
 
+    // How many devices a sweep attempts, for a caller that has to tell "every device was read
+    // and is clean" apart from "a device's read threw and is missing from the list": Read wraps
+    // every PID in its own try/catch, so a snapshot list shorter than this is exactly that.
+    internal static int AttemptedDeviceCount => CatalogPids().Count;
+
     // Known mice first (the two field incidents live there), then the rest of the
     // battery catalog. Config keys cannot be enumerated (the map is private and
     // this file adds nothing to Config), so the catalog is the whole sweep.

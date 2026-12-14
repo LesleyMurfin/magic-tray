@@ -1181,7 +1181,9 @@ public class RepairPlannerTests
         var findings = RepairPlanner.Plan([mouse, keyboard]);
 
         Assert.Empty(findings);
-        Assert.Equal("No problems found", RepairPlanner.MenuLabel(findings));
+        // And the row names the gap rather than vouching for what it could not read: every
+        // driver probe on the mouse answered null.
+        Assert.Equal(AllClearUnverified, RepairPlanner.MenuLabel(findings, [mouse, keyboard]));
     }
 
     // --- A device with no wheel is never told to install a scroll driver ---
@@ -1403,7 +1405,7 @@ public class RepairPlannerTests
     [Fact]
     public void MenuLabel_NoFindings_SaysNoProblemsFound()
     {
-        Assert.Equal("No problems found", RepairPlanner.MenuLabel([]));
+        Assert.Equal(AllClear, RepairPlanner.MenuLabel([], [HealthyMouse()]));
     }
 
     [Fact]
@@ -1417,7 +1419,7 @@ public class RepairPlannerTests
             filterServiceRunning: false));
 
         Assert.NotNull(finding);
-        Assert.Equal(finding.Title, RepairPlanner.MenuLabel([finding]));
+        Assert.Equal(finding.Title, RepairPlanner.MenuLabel([finding], [HealthyMouse()]));
     }
 
     [Fact]
@@ -1434,9 +1436,9 @@ public class RepairPlannerTests
         Assert.NotNull(v3);
         Assert.NotNull(v1);
 
-        var label = RepairPlanner.MenuLabel([v3, v1]);
+        var label = RepairPlanner.MenuLabel([v3, v1], [HealthyMouse()]);
         Assert.False(string.IsNullOrWhiteSpace(label));
-        Assert.NotEqual(RepairPlanner.MenuLabel([]), label);
+        Assert.NotEqual(RepairPlanner.MenuLabel([], [HealthyMouse()]), label);
     }
 
     // ================= Scroll: the prompted two-leg probe ================
@@ -1667,5 +1669,130 @@ public class RepairPlannerTests
         Assert.Equal("Scroll: not working (driver drops scroll it reads)", scrollRow);
         Assert.True(scrollRow.Length <= DeviceCapability.RowMax);
         Assert.Contains(scrollRow, DeviceCapability.Rows(scrollFacts));
+    }
+
+    // ---- The all-clear is earned, not default ---------------------------
+
+    // The two literals, verbatim: docs/TEST-PLAN.md rows and docs/ENABLE-DISABLE.md are read
+    // off them while a tester watches the menu on hardware, so they are part of the contract
+    // and are pinned once, here.
+    private const string AllClear = "No problems found";
+    private const string AllClearUnverified = "No problems found - some checks could not run";
+
+    // The healthy reference-PC v3 shape: live BTHENUM instances, one bound filter, package
+    // present, service RUNNING, both tri-states resolved. Every rule in PlanOne is silent on
+    // it, so in these tests the evidence state is the only thing that can move the label.
+    private static DeviceSnapshot HealthyMouse(
+        bool? filterInStack = true,
+        bool? pointerChildLive = true,
+        int? lastBatteryPct = null)
+        => Snap(
+            pid: "0323",
+            bthenumLiveCount: 2,
+            boundFilterName: BoundKmdfVariant,
+            filterPackagePresent: true,
+            filterServiceRunning: true,
+            filterCandidates: [BoundKmdfVariant],
+            filterInStack: filterInStack,
+            pointerChildLive: pointerChildLive,
+            lastBatteryPct: lastBatteryPct);
+
+    // A connected keyboard with nothing filter-like bound, which is the normal shape: no vendor
+    // scroll filter applies to a keyboard, so FilterInStack is null by construction and forever
+    // and must not count as a failed measurement.
+    private static DeviceSnapshot Keyboard(int? lastBatteryPct) => Snap(
+        pid: "0267",
+        bthenumLiveCount: 1,
+        boundFilterName: null,
+        filterPackagePresent: true,
+        filterInStack: null,
+        lastBatteryPct: lastBatteryPct);
+
+    // An unread tri-state is a signal a rule could have fired on and did not get, so the row
+    // may not speak the full claim. Nothing bound is NOT that: there is no stack membership to
+    // read at all.
+    [Fact]
+    public void MenuLabel_UnreadDriverSignal_DegradesTheAllClear()
+    {
+        Assert.Equal(AllClear, RepairPlanner.MenuLabel([], [HealthyMouse()]));
+        Assert.Equal(
+            AllClearUnverified, RepairPlanner.MenuLabel([], [HealthyMouse(filterInStack: null)]));
+        Assert.Equal(
+            AllClearUnverified,
+            RepairPlanner.MenuLabel([], [HealthyMouse(pointerChildLive: null)]));
+        Assert.Equal(AllClear, RepairPlanner.MenuLabel([], [Keyboard(lastBatteryPct: 64)]));
+    }
+
+    // A device whose read threw is in no snapshot, so no per-snapshot test can see it. The row
+    // still may not claim the full scope, and a missing device speaks the SAME sentence as an
+    // unread signal - one gap, one sentence.
+    [Fact]
+    public void MenuLabel_AttemptedDeviceMissingFromTheList_DegradesTheWholeRow()
+    {
+        Assert.Equal(AllClear, RepairPlanner.MenuLabel([], [HealthyMouse()], 1));
+        Assert.Equal(
+            AllClearUnverified,
+            RepairPlanner.MenuLabel([], [HealthyMouse()], attemptedDeviceCount: 2));
+        Assert.Equal(
+            RepairPlanner.MenuLabel([], [HealthyMouse(filterInStack: null)]),
+            RepairPlanner.MenuLabel([], [HealthyMouse()], attemptedDeviceCount: 2));
+    }
+
+    // B9. TrayApp builds the repair row at construction from its field initialisers -
+    // MenuLabel([], [], 0) - before any sweep has run, and a first menu open whose sweep throws
+    // logs REPAIR_FINDINGS_FAIL and returns early without replacing that text. Zero snapshots is
+    // never "checked and clean": a real sweep cannot produce an empty list, because
+    // DeviceSnapshotReader.ReadPid returns a snapshot even for a catalog device this PC never
+    // owned.
+    [Fact]
+    public void MenuLabel_NoSweepHasRunAtAll_DoesNotSpeakTheUnqualifiedAllClear()
+    {
+        Assert.Equal(AllClearUnverified, RepairPlanner.MenuLabel([], []));
+        Assert.Equal(
+            AllClearUnverified, RepairPlanner.MenuLabel([], [], attemptedDeviceCount: 3));
+    }
+
+    // B4. Rule 2d is a rule and LastBatteryPct is its only input, so a connected keyboard whose
+    // battery has never been read is an unresolved signal in exactly the sense FilterInStack and
+    // PointerChildLive are: the first menu open before the first poll result lands, and
+    // permanently on any live keyboard the poller is skipping. It was the one rule input the
+    // completeness test treated as measured when it was null.
+    //
+    // A mouse is out of scope, because rule 2d is gated on DriverHealthChecker.IsKeyboardPid:
+    // no rule could have fired on a mouse battery whatever it read.
+    [Fact]
+    public void MenuLabel_ConnectedKeyboardBatteryNeverRead_DoesNotEarnTheFullClaim()
+    {
+        var unread = Keyboard(lastBatteryPct: null);
+
+        Assert.Empty(RepairPlanner.Plan([unread]));
+        Assert.Equal(AllClearUnverified, RepairPlanner.MenuLabel([], [unread]));
+        Assert.Equal(AllClear, RepairPlanner.MenuLabel([], [Keyboard(lastBatteryPct: 64)]));
+
+        // The sentinel rule 2d DOES fire on is unaffected: an unread battery softens the
+        // all-clear, a -2 still raises the finding itself.
+        Assert.Equal(
+            RepairProblem.BatteryReadBlocked,
+            Assert.Single(RepairPlanner.Plan([Keyboard(lastBatteryPct: -2)])).Problem);
+
+        // A mouse that was never read keeps the full claim.
+        Assert.Equal(AllClear, RepairPlanner.MenuLabel([], [HealthyMouse(lastBatteryPct: null)]));
+    }
+
+    // Incomplete evidence only ever softens the ALL-CLEAR. Once there is something to report,
+    // the fault keeps the bare voice the rest of the menu is ranked against.
+    [Fact]
+    public void MenuLabel_FindingsPresentWhileEvidenceIsIncomplete_KeepsTheFaultVoice()
+    {
+        var stopped = Snap(
+            pid: "0323",
+            bthenumLiveCount: 2,
+            boundFilterName: BoundKmdfVariant,
+            filterPackagePresent: true,
+            filterServiceRunning: false);
+
+        var one = RepairPlanner.Plan([stopped]);
+        Assert.Single(one);
+        Assert.Equal(one[0].Title, RepairPlanner.MenuLabel(one, [], attemptedDeviceCount: 23));
     }
 }

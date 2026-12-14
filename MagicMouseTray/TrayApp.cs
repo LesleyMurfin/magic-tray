@@ -1111,6 +1111,12 @@ internal sealed class TrayApp : IDisposable
     // The snapshots the current _findings were planned from, so the device rows
     // can state per-capability health without a second read.
     IReadOnlyList<DeviceSnapshot> _snapshots = Array.Empty<DeviceSnapshot>();
+
+    // How many devices the sweep that produced _snapshots attempted. Travels with the list so
+    // the repair row can tell "every device read and clean" apart from "a device's read threw
+    // and is not in the list at all". Zero until the first sweep lands, which is also the
+    // state that makes MenuLabel refuse the unqualified all-clear.
+    int _attemptedDeviceCount;
     readonly HashSet<string> _toastedFindings = new(StringComparer.OrdinalIgnoreCase);
     // One gate for the process: a fault has to persist across refreshes before it
     // is believed, so a driver install's stack churn cannot toast or offer a
@@ -1269,7 +1275,13 @@ internal sealed class TrayApp : IDisposable
         };
 
         _repairItem = new ToolStripMenuItem(TrayMenu.MenuText(
-            RepairPlanner.MenuLabel(HeadlineFindings())));
+            // Built before any sweep has run, from the field initialisers: no findings, no
+            // snapshots, nothing attempted. That is not a clean PC, and MenuLabel does not read
+            // it as one - EvidenceComplete refuses an empty snapshot list, so the row opens
+            // with "some checks could not run" and the first successful RefreshFindings
+            // replaces it. It matters because a first menu open whose sweep throws returns
+            // early without touching this text, leaving whatever it says standing on screen.
+            RepairPlanner.MenuLabel(HeadlineFindings(), _snapshots, _attemptedDeviceCount)));
         if (HeadlineFindings().Count > 0)
             _repairItem.ForeColor = Color.OrangeRed;
         _repairItem.Click += (_, _) => ShowRepairFlow();
@@ -3022,6 +3034,7 @@ internal sealed class TrayApp : IDisposable
         _findings = gated.Confirmed;
         _pendingFindings = gated.Pending;
         _snapshots = snapshots;
+        _attemptedDeviceCount = DeviceSnapshotReader.AttemptedDeviceCount;
 
         // Started here, exactly where the synchronous read stood, so the
         // refresh cadence is unchanged - but the reading itself runs on the
@@ -3035,7 +3048,8 @@ internal sealed class TrayApp : IDisposable
         {
             if (_repairItem != null)
             {
-                _repairItem.Text = RepairPlanner.MenuLabel(HeadlineFindings());
+                _repairItem.Text = RepairPlanner.MenuLabel(
+                    HeadlineFindings(), _snapshots, _attemptedDeviceCount);
                 _repairItem.ForeColor = HeadlineFindings().Count > 0
                     ? Color.OrangeRed
                     : SystemColors.ControlText;
@@ -3563,10 +3577,11 @@ internal sealed class TrayApp : IDisposable
             // literal "No problems found." - a second, independently written
             // string that could agree with the menu row only by coincidence,
             // and a cheerier claim than the row was entitled to make. The row
-            // is RepairPlanner.MenuLabel(HeadlineFindings()) (:834, refreshed
-            // :2331); the toast is now that same call on that same list.
+            // is RepairPlanner.MenuLabel of that same list with that same
+            // evidence; the toast is now that same call.
             ToastNotifier.Show(TrayMenu.ProductName,
-                RepairPlanner.MenuLabel(HeadlineFindings()));
+                RepairPlanner.MenuLabel(
+                    HeadlineFindings(), _snapshots, _attemptedDeviceCount));
 
             // ...and the label above is about the DRIVER and the CONNECTION. It
             // has never been able to see the scroll wheel, so where nothing
