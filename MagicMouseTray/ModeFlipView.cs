@@ -270,10 +270,14 @@ internal static class ModeFlipView
     // "Scrolling is back on" is a claim about the MOUSE, so it is only made
     // when the mouse was seen in scroll mode. A setting that went back on a
     // mouse nobody could look at gets the weaker headline to match its tail.
+    // The observation alone decides it: every outcome that reaches here has
+    // already been demoted to RestoreFailed unless the recorded setting was
+    // confirmed back (ModeFlip.ReadBatteryViaFlipCore), so re-testing that
+    // flag could only weaken a headline the mouse itself has earned.
     static string ScrollHeadline(ModeFlipResult result) =>
-        result.RestoredToModeB && result.Observed != ModeBObservation.InModeB
-            ? "Scrolling should be back on."
-            : "Scrolling is back on.";
+        result.Observed == ModeBObservation.InModeB
+            ? "Scrolling is back on."
+            : "Scrolling should be back on.";
 
     // Rule 2 in one place, over both halves of the end state, so no branch
     // above can promise a restore the cycle did not actually check: the
@@ -281,15 +285,19 @@ internal static class ModeFlipView
     // confirmation; the setting back with no mouse to look at earns the honest
     // middle; a mouse still seen in battery mode earns the warning, because a
     // correct setting does not outvote a measurement that contradicts it.
-    static string RestoreTail(ModeFlipResult result)
-    {
-        if (!result.RestoredToModeB)
-            return ScrollInDoubt;
-        return result.Observed switch
+    //
+    // The two halves are already joined before this is reached: an outcome
+    // whose restore was not confirmed back, or whose mouse was seen still
+    // split, is RestoreFailed by then and takes the branch above, which leads
+    // with ScrollInDoubt. So only the two confirmed shapes are left, and the
+    // throw keeps it that way rather than inventing text for a third.
+    static string RestoreTail(ModeFlipResult result) =>
+        result.Observed switch
         {
             ModeBObservation.InModeB => ScrollConfirmed,
             ModeBObservation.NotObservable => ScrollSetBack,
-            _ => ScrollInDoubt,
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(result), result.Observed,
+                "a mouse seen in battery mode is RestoreFailed, not a restore tail"),
         };
-    }
 }

@@ -284,11 +284,18 @@ internal static class ModeFlip
     //
     // The deliberate click on "Restore scroll mode" is not gated here: that
     // user asked, and is owed the refusal and its reason.
-    internal static bool StartupRestoreIsOfferable()
+    //
+    // The caller passes the per-device health it has already read: this runs
+    // in the tray's constructor, and re-deriving the status here would spawn a
+    // second sc.exe per kernel service, each with its own wait, seconds after
+    // the first read answered the same question.
+    internal static bool StartupRestoreIsOfferable(IReadOnlyList<DeviceDriverHealth> health)
     {
+        ArgumentNullException.ThrowIfNull(health);
+
         var lasting = Config.Load().Driver0323;
         var refused = RestorePreflightOutcome(
-            CurrentV3Status(lasting), lasting, AppleFilterPackageInstalled());
+            V3StatusIn(health), lasting, AppleFilterPackageInstalled());
         if (refused is ModeFlipOutcome outcome)
             Logger.Log($"{LogPrefix} phase=startup offer=suppressed reason={outcome}");
         return refused is null;
@@ -1866,6 +1873,20 @@ exit 1
     // gate on that choice pass the one they already read, so the classifier
     // and the gate cannot answer from two different reads of the file.
     static DriverStatus? CurrentV3Status() => CurrentV3Status(Config.Load().Driver0323);
+
+    // The same pick as CurrentV3Status, out of a reading the caller already
+    // has. Classification depends on the lasting radio choice, so this is only
+    // equivalent for health read under the same Config.Driver0323 - which the
+    // tray's is (TrayApp.ReadHealth).
+    static DriverStatus? V3StatusIn(IReadOnlyList<DeviceDriverHealth> health)
+    {
+        foreach (var d in health)
+        {
+            if (string.Equals(d.Pid, V3Pid, StringComparison.OrdinalIgnoreCase))
+                return d.Status;
+        }
+        return null;
+    }
 
     static DriverStatus? CurrentV3Status(string? lastingChoice)
     {

@@ -1,6 +1,6 @@
 // V3RecycleManager.cs - what Mode A and Mode B look like from userland.
 //
-// All that is left here are the three measurements: given the present HID
+// All that is left here are the two measurements: given the present HID
 // device interface paths, is the v3 Magic Mouse (PID 0323) in Mode A (battery
 // readable on a col02 collection, scroll dead) or Mode B (one unified path,
 // scroll works, battery unreadable). TrayApp checks the mode radios with them
@@ -49,12 +49,6 @@ internal enum ModeBObservation
 
 internal static class V3RecycleManager
 {
-    // True if any HID path is a v3 Magic Mouse in Mode A (col02 collection present in path).
-    internal static bool IsV3InModeA() =>
-        HidNative.EnumerateHidPaths().Any(p =>
-            IsV3Path(p) &&
-            p.Contains("col02", StringComparison.OrdinalIgnoreCase));
-
     // The mode the present HID interface paths show. Path shape only: no
     // kernel-stack property is read, so this is the shape scroll depends on
     // and not proof the Apple filter is loaded. The elevated script's

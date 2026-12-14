@@ -51,15 +51,28 @@ public class ModeFlipViewTests
     }
 
     // The honesty rule, stated as a property over the whole enum rather than on
-    // one branch: with the restore unverified, no outcome anywhere is allowed to
-    // tell the user the mouse is back.
+    // one branch: with the mouse never seen in scroll mode, no outcome anywhere
+    // is allowed to tell the user the mouse is back. The observation is what
+    // carries it - a restore whose recorded value was not confirmed back is
+    // RestoreFailed by the time any text is chosen.
     [Fact]
-    public void NoOutcome_ClaimsARestoreThatWasNeverVerified()
+    public void NoOutcome_ClaimsARestoreTheMouseWasNeverSeenIn()
     {
         foreach (var outcome in AllOutcomes())
         {
-            var text = ModeFlipView.ResultText(Result(outcome, 57, restored: false));
-            Assert.DoesNotContain("is back in scroll mode", text, StringComparison.Ordinal);
+            foreach (var observed in new[]
+                     { ModeBObservation.NotObservable, ModeBObservation.InModeA })
+            {
+                // A mouse seen split is never a restore tail, so those outcomes
+                // carry their own headline instead.
+                if (observed == ModeBObservation.InModeA
+                    && outcome is ModeFlipOutcome.Ok or ModeFlipOutcome.FlipFailed
+                        or ModeFlipOutcome.BatteryUnreadable)
+                    continue;
+
+                var text = ModeFlipView.ResultText(Result(outcome, 57, false, observed));
+                Assert.DoesNotContain("is back in scroll mode", text, StringComparison.Ordinal);
+            }
         }
     }
 

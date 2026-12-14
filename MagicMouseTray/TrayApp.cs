@@ -807,7 +807,7 @@ internal sealed class TrayApp : IDisposable
         // start, so the offer returns by itself the moment the user is back on
         // the driver it was taken under - which is also the only state where
         // ShowPathAModeSwitch puts "Restore scroll mode" on the menu at all.
-        if (ModeFlip.StaleModeAOnStartup() && ModeFlip.StartupRestoreIsOfferable())
+        if (ModeFlip.StaleModeAOnStartup() && ModeFlip.StartupRestoreIsOfferable(_health))
             OfferStaleModeARestore();
 
         if (_config.UpdateCheck)
