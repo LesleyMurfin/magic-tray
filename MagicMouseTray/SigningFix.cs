@@ -110,7 +110,9 @@ internal static class SigningFix
     // child: Kill on a high-integrity process from a medium-integrity
     // one is refused, so a hung elevated pass is reported as a failure here
     // while the script itself keeps running.
-    static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(2);
+    // internal: it is also this command's row in TrayMenu.BlockingCommands,
+    // read from the loop that waits rather than typed in twice.
+    internal static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(2);
 
     // Verbatim text from the failed step - bcdedit's own stderr, when a Secure
     // Boot refusal is what went wrong. Written by RunAsync only, cleared at the
