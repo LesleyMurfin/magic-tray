@@ -45,7 +45,7 @@ No bounty is offered. Please give a fix a reasonable window before disclosing pu
 - **The registry / SDP patch script** `scripts/kbd-patch-cachedservices.ps1`, which edits the
   cached Bluetooth service record for a paired Magic Keyboard.
 - **The elevated diagnostic scripts** `scripts/capture-state.ps1`,
-  `scripts/mm-bt-stack-snapshot.ps1` and `diagnose-driver.ps1` — including anything they leak
+  `scripts/mm-bt-stack-snapshot.ps1` and `scripts/diagnose-driver.ps1` — including anything they leak
   into a snapshot that was supposed to be redacted.
 - **The unelevated HID report script** `scripts/mm-hid-report.ps1`, which the app launches
   without `runas` and which reads HID descriptors as the signed-in user — same concern about

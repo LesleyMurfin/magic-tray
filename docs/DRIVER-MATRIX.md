@@ -47,8 +47,10 @@ hex digits after `PID_`). Then:
 - **Magic Keyboard / Apple Wireless Keyboard.** There is nothing to scroll and no driver to
   install. Battery percent needs one **registry patch** you run once:
   [`scripts/kbd-patch-cachedservices.ps1`](../scripts/kbd-patch-cachedservices.ps1).
-- **Magic Trackpad.** Pointer and battery work on Windows' own driver. This project ships **no**
-  trackpad scroll or gesture driver, and there is no radio to pick.
+- **Magic Trackpad.** The pointer works on Windows' own driver, and the tray reads the battery
+  percent off the same stack. No trackpad has been hardware-tested in this project, so that read
+  is **UNMEASURED** here and the driver advice predicts Unknown rather than yes. This project
+  ships **no** trackpad scroll or gesture driver, and there is no radio to pick.
 
 If you only remember one thing: **scroll on a Magic Mouse always comes from a vendor filter
 driver sitting under Windows' HID stack. Battery percent does not - it comes off the mouse
@@ -141,8 +143,12 @@ logical 0..100, `FeatureReportByteLength` 2**, and no `0xFF00` / `0x0014` top le
 
 ```
 MOUSE_BATTERY_OK device=Magic Mouse v1 pct=97% (unified Feature 0x47)
-REPAIR_SNAPSHOT pid=030d bt=2 usb=0 bound=applewirelessmouse svc=running ... batt=97
+REPAIR_SNAPSHOT pid=030d bt=2 usb=0 bound=applewirelessmouse svc=true pkg=true ... batt=97
 ```
+
+The capture predates the tri-state log format, so the service token read `svc=running` on the
+day: `svc=true pkg=true` is what the same healthy machine writes now. Nothing else about the
+reading changed.
 
 Two things follow, **both of them about the v1 and neither of them about the family**. First,
 **no mode flip occurs or is needed** on a v1: a Feature report is something the device answers on
@@ -277,10 +283,10 @@ keyboard erases the patch**. Details: [README, Keyboard battery](../README.md#ke
 
 ### Magic Trackpad
 
-Pointer and battery, on Windows' own driver. No vendor scroll filter in this project applies to a
-trackpad, and no gesture driver is shipped. **The trackpad battery path has not been
-hardware-tested in this project** - the tray reads it like any other Apple battery, but no
-measurement is on record here.
+Pointer on Windows' own driver, and the battery percent off the same stack if Windows exposes
+it. No vendor scroll filter in this project applies to a trackpad, and no gesture driver is
+shipped. **The trackpad battery path has not been hardware-tested in this project** - the tray
+reads it like any other Apple battery, but no measurement is on record here.
 
 ### The learned channel, and what it does to `debug.log`
 

@@ -233,7 +233,10 @@ internal static class DriverAdvisor
     //
     //   MOUSE_BATTERY_OK device=Magic Mouse v1 pct=97% (unified Feature 0x47)
     //   REPAIR_SNAPSHOT pid=030d bt=2 usb=0 bound=applewirelessmouse
-    //                   svc=running ... batt=97
+    //                   svc=true pkg=true ... batt=97
+    //
+    // (the capture predates the tri-state log format and read svc=running on
+    // the day; svc=true pkg=true is the same reading in today's vocabulary)
     //
     // So issue #22 is answered for v1, but not the way it was framed. The v1
     // has NO COL02 and no Input 0x90: one collection-less HID node,
@@ -580,47 +583,89 @@ internal static class DriverAdvisor
     // NotApplicable - a keyboard has no wheel to be dead - and the pointer is
     // NotApplicable too, matching DeviceCapability.PointerApplies, which
     // excludes MagicKeyboard.
-    static readonly DriverOption[] KeyboardOptions =
-    [
+    //
+    // BATTERY: "Yes AFTER PATCH" is the whole of what was measured
+    // (docs/DRIVER-MATRIX.md:58, live read [47 0E] at :162), and the percent
+    // does not come from a driver at all - KeyboardBatteryDevice returns -2
+    // until scripts/kbd-patch-cachedservices.ps1 has landed. So this cell is
+    // the PATCH's state and never the driver's: a keyboard known to be patched
+    // is the keyboard that was measured and keeps Works, while not-patched and
+    // not-checked are Unknown - a patch that is not there yet is not a fault,
+    // and per the honesty rules at the top of this file Unknown never means
+    // broken. The row that offers to apply it ("Fix battery reads",
+    // TrayApp.cs:1589-1593) is where that is said. The two tables differ in
+    // that one cell: the driver story, and so the Why, is identical either way.
+    static readonly DriverOption KeyboardStockOption =
         new(IdStockWindows,
             TrayMenu.V3RadioStockWindows,
             Pointer: CapabilityExpectation.NotApplicable,
             Scroll: CapabilityExpectation.NotApplicable,
-            Battery: CapabilityExpectation.Works,
+            Battery: CapabilityExpectation.Unknown,
             Recommended: true,
             Why: "Windows' own keyboard driver is the only choice. There is no scroll "
                + "driver for a keyboard, and battery percent comes from the one-time "
-               + "SDP cache patch rather than from any driver."),
+               + "SDP cache patch rather than from any driver, so the percent reads only "
+               + "once that patch is applied to this keyboard.");
+
+    static readonly DriverOption[] KeyboardOptions = [KeyboardStockOption];
+
+    // The patched table says what is true NOW. Reusing the unpatched Why here
+    // would put "the percent reads only once that patch is applied" above a
+    // battery cell that already reads Works - the driver story is identical
+    // either way, so only the patch clause changes.
+    static readonly DriverOption[] PatchedKeyboardOptions =
+    [
+        KeyboardStockOption with
+        {
+            Battery = CapabilityExpectation.Works,
+            Why = "Windows' own keyboard driver is the only choice. There is no scroll "
+                + "driver for a keyboard, and battery percent comes from the one-time "
+                + "SDP cache patch rather than from any driver. That patch is applied "
+                + "to this keyboard, so the percent reads.",
+        },
     ];
 
     // --- Magic Trackpad: one choice ----------------------------------------
     //
-    // README.md:187 "Battery only: percent, enable, threshold, time alerts.
-    // No KMDF / Boot Camp radios." README.md:191-193 trackpad table: Driver
-    // "None", Scroll "n/a", Battery "Yes".
+    // README.md's "Trackpads it knows" section (:190) promises "Battery
+    // percent, the enable switch, the warning level and the time warnings.
+    // There's no scroll or gesture driver for a trackpad." - and its table
+    // (:194-196) carries Battery "Yes" on all three trackpad PIDs.
     // A trackpad therefore gets one driver story and NotApplicable scroll. The
     // app can offer the Boot Camp trackpad INF for the v1 pad
     // (TrayMenu.ShowTrackpadV1BootCamp), but that is a separate device-row
     // offer and not a scroll choice this layer can predict scroll for, so it is
     // deliberately not a second option here.
+    //
+    // BATTERY: Unknown. The README "Yes" above is hedged - "though no tester
+    // has confirmed it yet" - because no trackpad has ever been paired to the
+    // PC this app is developed against: docs/DRIVER-MATRIX.md:59 records the
+    // whole kind as "UNMEASURED here", :169-172 repeats that in prose, and
+    // TrackpadBatterySentence below says of which report a trackpad answers
+    // on that it "has never been confirmed here". The cell now says the same
+    // thing the paragraph does. Unknown is untested
+    // hardware, never a missing capability, and no patch state is evidence
+    // about a trackpad: the SDP patch is keyboard-only.
     static readonly DriverOption[] TrackpadOptions =
     [
         new(IdStockWindows,
             TrayMenu.V3RadioStockWindows,
             Pointer: CapabilityExpectation.Works,
             Scroll: CapabilityExpectation.NotApplicable,
-            Battery: CapabilityExpectation.Works,
+            Battery: CapabilityExpectation.Unknown,
             Recommended: true,
-            Why: "Windows' own driver is the only choice. Pointer and battery work; "
-               + "this app ships no trackpad scroll or gesture driver."),
+            Why: "Windows' own driver is the only choice. The pointer works and this app "
+               + "ships no trackpad scroll or gesture driver. Whether the battery percent "
+               + "reads is not confirmed: no trackpad has ever been paired to the PC this "
+               + "app was built against, so nothing here is installed or applied for it."),
     ];
 
     // --- What a keyboard or a trackpad is ACTUALLY running -----------------
     //
     // These two kinds were the one family this layer could only speak about in
     // the negative. DriverHealthChecker never looks at them - it is called
-    // with skipNonScroll: true (DriverHealthChecker.cs:406) and its gate at
-    // :494-498 drops every PID in NonScrollApplePids - so their DriverStatus
+    // with skipNonScroll: true (DriverHealthChecker.cs:449) and its gate at
+    // :537 drops every PID in NonScrollApplePids - so their DriverStatus
     // arrives null, CurrentOptionId cannot name an option, and the advice fell
     // through to UnidentifiedStateClause: "The driver bound to this device has
     // not been read yet, so what works cannot be confirmed." On a Magic
@@ -645,10 +690,10 @@ internal static class DriverAdvisor
     // read-only. Their results arrive here as data.
     //
     // Why this is not a new DriverStatus member: that enum is mouse-shaped.
-    // Classify (DriverHealthChecker.cs:279-280) would call a keyboard
-    // UnknownAppleMouse, Aggregate (:355-376) would poison the global status,
-    // AfterFilterServiceState (:311-321) would flip Ok to NotBound, and
-    // BoundCandidates / PreferredBoundName (:75-142) are filtered to the
+    // Classify (DriverHealthChecker.cs:277-280) would call a keyboard
+    // UnknownAppleMouse, Aggregate (:387-413) would poison the global status,
+    // AfterFilterServiceState (:316-325) would flip Ok to NotBound, and
+    // BoundCandidates / PreferredBoundName (:82-146) are filtered to the
     // Apple/KMDF service-name families and can never return kbdhid or HidBth.
     // A keyboard therefore gets its own small notion - "here is the stock
     // driver that was read" - and nothing else changes.
@@ -895,9 +940,41 @@ internal static class DriverAdvisor
     internal static bool HasFieldReportedBattery(string? pid) =>
         pid is not null && pid.Equals("0269", StringComparison.OrdinalIgnoreCase);
 
+    // The same rule over every kind this app predicts for: an affirmative
+    // battery cell requires a measurement of THIS device in THIS state, and a
+    // PID alone cannot carry two of the three facts that decide it -
+    //   kind, because a trackpad has no measurement at any PID
+    //     (docs/DRIVER-MATRIX.md:59 "UNMEASURED here"), and
+    //   the SDP patch state, because a keyboard's measurement is the PATCHED
+    //     keyboard's (:58, :162) and nothing predicts a percent without it.
+    // The mice are unchanged: 0323 is the measured 2024 mouse (Input 0x90 on
+    // COL02, :55) and the v1/v2 family still asks the single-argument model
+    // gate above, so 030D keeps its 97% and 0269 / 0310 stay unmeasured.
+    // The first two arms are stated, not dispatched: OptionsFor returns the
+    // mouse tables before it ever reaches them. They are here so the
+    // invariant can be asserted over every kind in one place, rather than
+    // once per table.
+    internal static bool HasMeasuredBattery(DeviceKind kind, string? pid, SdpPatchState? sdp)
+    {
+        if (TrayMenu.IsV3(kind, pid))
+            return true;
+        if (TrayMenu.IsV1V2Mouse(kind))
+            return HasMeasuredBattery(pid);
+        if (kind == DeviceKind.MagicKeyboard)
+            return sdp == SdpPatchState.Applied;
+        // Trackpads, and anything this app binds no driver for.
+        return false;
+    }
+
     // IsV3 first so a 0323 that arrived with some other DeviceKind still gets
     // the v3 story, exactly as TrayMenu.IsV3 is used elsewhere.
-    internal static IReadOnlyList<DriverOption> OptionsFor(DeviceKind kind, string? pid)
+    //
+    // sdp is the SDP cache patch reading (SdpPatchReader), and it reaches only
+    // the one kind whose battery prediction is the patch's state. It defaults
+    // to null - no reading taken - which is NOT the patched keyboard, so a
+    // caller that has not read the patch gets no affirmative battery claim.
+    internal static IReadOnlyList<DriverOption> OptionsFor(
+        DeviceKind kind, string? pid, SdpPatchState? sdp = null)
     {
         if (TrayMenu.IsV3(kind, pid))
             return V3Options;
@@ -915,7 +992,11 @@ internal static class DriverAdvisor
             return HasFieldReportedBattery(pid) ? FieldReportedV2Options : UnconfirmedBatteryOptions;
         }
         if (kind == DeviceKind.MagicKeyboard)
-            return KeyboardOptions;
+        {
+            return HasMeasuredBattery(kind, pid, sdp)
+                ? PatchedKeyboardOptions
+                : KeyboardOptions;
+        }
         if (kind is DeviceKind.MagicTrackpadV1 or DeviceKind.MagicTrackpadV2
                  or DeviceKind.MagicTrackpadV3)
             return TrackpadOptions;
@@ -925,9 +1006,14 @@ internal static class DriverAdvisor
         return [];
     }
 
-    internal static DriverOption? RecommendedFor(DeviceKind kind, string? pid)
+    // sdp is passed straight to OptionsFor: on a Magic Keyboard the recommended
+    // option is the same choice either way, but its Why is the patched or the
+    // unpatched sentence, and a caller rendering that Why beside rows built
+    // from the same patch state must get the matching one.
+    internal static DriverOption? RecommendedFor(
+        DeviceKind kind, string? pid, SdpPatchState? sdp = null)
     {
-        foreach (var o in OptionsFor(kind, pid))
+        foreach (var o in OptionsFor(kind, pid, sdp))
         {
             if (o.Recommended)
                 return o;
@@ -1009,7 +1095,7 @@ internal static class DriverAdvisor
         DeviceKind kind, string? pid, DriverStatus? status,
         StockDriverInfo? stock = null, SdpPatchState? sdp = null)
     {
-        var rec = RecommendedFor(kind, pid);
+        var rec = RecommendedFor(kind, pid, sdp);
         if (rec is null)
             return null;
 
@@ -1021,7 +1107,7 @@ internal static class DriverAdvisor
         if (StockDriverLine(kind, pid, stock, sdp) is string stockLine)
             return $"You are on the recommended driver for this device: {rec.Label}. {stockLine}";
 
-        var options = OptionsFor(kind, pid);
+        var options = OptionsFor(kind, pid, sdp);
         var currentId = CurrentOptionId(kind, pid, status);
 
         if (currentId is null)

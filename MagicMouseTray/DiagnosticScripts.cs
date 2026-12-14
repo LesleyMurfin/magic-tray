@@ -22,16 +22,6 @@ internal static class DiagnosticScripts
     internal const string DevMgrDumpLabel = "Run mm-devmgr-dump.ps1";
     internal const string HidReportLabel = "Run mm-hid-report.ps1";
 
-    internal static readonly string[] MenuScriptNames =
-    [
-        CaptureState,
-        DiagnoseDriver,
-        DiagnoseAndRecover,
-        BtStackSnapshot,
-        DevMgrDump,
-        HidReport,
-    ];
-
     internal static string? Find(string fileName, string? startDirectory = null)
     {
         if (!IsSafeFileName(fileName))
@@ -66,15 +56,12 @@ internal static class DiagnosticScripts
         return null;
     }
 
-    // One stack-dump slot: snapshot wins; devmgr only if snapshot is absent.
+    // One stack-dump slot: the snapshot this package ships, or nothing.
     internal static (string Label, string Path)? FindStackDump(string? startDirectory = null)
     {
         var snap = Find(BtStackSnapshot, startDirectory);
         if (snap is not null)
             return (BtStackSnapshotLabel, snap);
-        var dump = Find(DevMgrDump, startDirectory);
-        if (dump is not null)
-            return (DevMgrDumpLabel, dump);
         return null;
     }
 
