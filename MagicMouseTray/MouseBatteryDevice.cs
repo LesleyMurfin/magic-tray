@@ -428,7 +428,7 @@ internal sealed class MouseBatteryDevice : IBatteryDevice
         // see it, because this method needs a live 0323 and unmockable
         // hid.dll/kernel32.dll externs (HidNative.cs:24-25, :51-53) to run at
         // all. What survives that constraint is a single call whose argument is
-        // a pure function of facts the loop measured: ZeroReportFact (:295-303)
+        // a pure function of facts the loop measured: ZeroReportFact (:555-563)
         // is testable and pinned, and ioctlSucceeded cannot be edited to a
         // literal without also changing the control flow that reads it.
         bool ioctlSucceeded = false;
@@ -448,9 +448,9 @@ internal sealed class MouseBatteryDevice : IBatteryDevice
         // logged or returned. The -2 sentinel is left exactly as it was -
         // three of the outcomes below still return it and two other classes
         // emit it for unrelated reasons (KeyboardBatteryDevice's blocked SDP
-        // cap, and :402 below), so the fact is carried BESIDE the sentinel and
-        // never instead of it. Redefining -2 would silently change the keyboard
-        // rule at RepairPlanner.cs:395-410 and the repair script behind it.
+        // cap, and :793, :820 below), so the fact is carried BESIDE the sentinel
+        // and never instead of it. Redefining -2 would silently change the
+        // keyboard rule at RepairPlanner.cs:425-427 and the script behind it.
         CaptureProbe(ZeroReportFact(ioctlSucceeded, buf), diag, diagBefore);
 
         if (!ioctlSucceeded)
@@ -463,7 +463,7 @@ internal sealed class MouseBatteryDevice : IBatteryDevice
             // - from the evidence of a restart in progress, i.e. a loop.
             //
             // buf is NOT innocent here: the last attempt left the id byte
-            // written and everything else zeroed (:177-178), which is
+            // written and everything else zeroed (:437-438), which is
             // byte-for-byte the fingerprint IsBogusZeroReport looks for. The
             // only thing between a re-enumerating mouse and a restart loop is
             // ioctlSucceeded, which is why ZeroReportFact tests it FIRST.

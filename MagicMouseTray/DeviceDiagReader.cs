@@ -213,8 +213,8 @@ internal sealed record BatteryProbe(
     //         restart - the loop FindingGate.cs:8-21 exists to stop.
     //
     // Which outcome carries which fact is decided in ONE place,
-    // MouseBatteryDevice.ZeroReportFact:295-303, reached from the single
-    // capture site at MouseBatteryDevice.cs:194 - so no outcome can be
+    // MouseBatteryDevice.ZeroReportFact:555-563, reached from the single
+    // capture site at MouseBatteryDevice.cs:454 - so no outcome can be
     // reclassified by editing a literal beside a log line.
     bool? ZeroReport,
     // Diag read IMMEDIATELY BEFORE the same GetInputReport went out, so the
@@ -871,7 +871,7 @@ internal static class DeviceDiagReader
 
     // Two gates before a caller-supplied string is ever concatenated into a key
     // path: it must be one of the driver families the planner knows
-    // (RepairPlanner.cs:911-919), and it must look like a service name -
+    // (RepairPlanner.cs:872-881), and it must look like a service name -
     // no separators, no dots, nothing that could climb out of Services\.
     // internal: FilterDiagReader gates the service name it resolved through the
     // same two gates before concatenating it into a key path.
@@ -1239,7 +1239,7 @@ internal sealed class FilterDiagReader : IFilterDiagReader
     // the live stack cannot be resolved. Composed from the catalog constant
     // rather than spelled out a second time - the family predicate
     // RepairPlanner.IsKmdfFamily is a prefix test on that same constant
-    // (RepairPlanner.cs:911-914), so the two can never disagree about what
+    // (RepairPlanner.cs:872-876), so the two can never disagree about what
     // "KMDF family" means.
     internal const string FallbackServiceKeyName =
         DriverPackageCatalog.PatchedKmdfServiceName + "204Scroll";

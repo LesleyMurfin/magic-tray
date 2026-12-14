@@ -821,7 +821,7 @@ public class MouseBatteryDeviceTests
 
     // The PRODUCER half of the restart-loop guard. Each assertion below is one
     // terminal outcome of ReadV3Rid90, which classifies every read through a
-    // single ZeroReportFact call (MouseBatteryDevice.cs:194) - so this file is
+    // single ZeroReportFact call (MouseBatteryDevice.cs:454) - so this file is
     // where that mapping is pinned, and changing any row of it has to go red
     // here. ReadV3Rid90 itself cannot be driven from a test: it needs a live
     // 0323 and sits on unmockable hid.dll/kernel32.dll externs.

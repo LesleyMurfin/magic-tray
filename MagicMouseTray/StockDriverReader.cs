@@ -9,8 +9,8 @@ namespace MagicMouseTray;
 //
 // DriverHealthChecker cannot answer it, and that is by construction rather than
 // by omission:
-//   - GetPerDeviceStatus (DriverHealthChecker.cs:385) walks BTHENUM with
-//     skipNonScroll:true, and the gate at TryParseAppleHidKey:501-505 drops
+//   - GetPerDeviceStatus (DriverHealthChecker.cs:415) walks BTHENUM with
+//     skipNonScroll:true, and the gate at TryParseAppleHidKey:537 drops
 //     every PID in NonScrollApplePids:44-51 - all keyboards and all three
 //     trackpads - so a keyboard never even reaches it;
 //   - un-skipping them would be WRONG, not merely noisy. Classify:279-280

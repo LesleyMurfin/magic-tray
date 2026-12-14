@@ -27,7 +27,7 @@ namespace MagicMouseTray;
 // wrong:
 //   - RepairPlanner.MenuLabel owns the first row and speaks in the bare fault
 //     voice ("Scroll driver is not installed", "2 problems found",
-//     RepairPlanner.cs:506-511, rendered at TrayApp.cs:408-412);
+//     RepairPlanner.cs:559-563, rendered at TrayApp.cs:408-412);
 //   - every string SectionLabel can return is prefixed with "System config: ",
 //     so a config line is never readable as that headline no matter how severe
 //     the fact behind it is. Rank below orders facts only WITHIN this section.

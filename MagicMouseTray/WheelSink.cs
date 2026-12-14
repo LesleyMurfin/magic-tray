@@ -387,9 +387,9 @@ internal sealed class RawInputWheelSink : IWheelSink
 // a hand-decoded RAWMOUSE.
 //
 // This app has no message-only window and no WndProc of its own to borrow - the
-// host is WPF (App.xaml.cs:47) hosting a WinForms NotifyIcon (TrayApp.cs:624,
-// :763), and the only other user32 P/Invoke in the app is DestroyIcon
-// (TrayApp.cs:3739). So the window is created here, and deliberately NOT on the
+// host is WPF (App.xaml.cs:47) hosting a WinForms NotifyIcon (TrayApp.cs:859,
+// :998), and the only other user32 P/Invoke in the app is DestroyIcon
+// (TrayApp.cs:4051). So the window is created here, and deliberately NOT on the
 // WPF UI thread: this loop owns its thread's message queue for the length of an
 // observation, which would stall the tray menu.
 //
