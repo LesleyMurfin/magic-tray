@@ -92,6 +92,8 @@ internal sealed class Config
     // build wrote instead. Named once because Load matches on both.
     internal const string SigningFixPriorHvciKey = "signing_fix_prior_hvci";
     const string LegacyTurnedHvciOffKey = "signing_fix_turned_hvci_off";
+    // The ini line SigningFixSentToFirmware is written to.
+    internal const string SigningFixSentToFirmwareKey = "signing_fix_sent_to_firmware";
 
     internal int GlobalThreshold { get; private set; } = 10;
     // Percent picker: 10%, 5%, 1% going down. Time alerts are not a radio.
@@ -138,6 +140,19 @@ internal sealed class Config
     // PC this app already turned off would otherwise erase what the first pass
     // measured.
     internal SystemConfigChecker.HvciState? SigningFixPriorHvci { get; private set; }
+    // "This app restarted this PC into its firmware setup screen as part of the
+    // fix, so Secure Boot may be off because of it." Written when that restart
+    // is accepted, cleared when the undo completes.
+    //
+    // It exists because of the one asymmetry in this feature: the fix can send
+    // the user to the firmware screen, and the undo cannot bring Secure Boot
+    // back - no OS API can - so the undo has to NAME that rather than claim it
+    // put everything back. It is a record of this app's own action and never a
+    // reading: whether Secure Boot is on right now is a separate question this
+    // app answers only by reading it, and a PC whose owner turned Secure Boot
+    // back on herself is one where this record is simply stale, which costs a
+    // paragraph in a dialog and nothing else.
+    internal bool SigningFixSentToFirmware { get; private set; } = false;
     // Lasting 0323 radio: kmdf | pathA | stock. PathA survives Mode A (no Apple LowerFilters).
     internal const string Driver0323Kmdf = "kmdf";
     internal const string Driver0323PathA = "pathA";
@@ -202,6 +217,8 @@ internal sealed class Config
                     cfg.StarClicked = sc;
                 else if (key == "signing_fix_pending" && bool.TryParse(val, out bool sfp))
                     cfg.SigningFixPending = sfp;
+                else if (key == SigningFixSentToFirmwareKey && bool.TryParse(val, out bool sff))
+                    cfg.SigningFixSentToFirmware = sff;
                 else if (key == SigningFixPriorHvciKey)
                 {
                     var prior = ParsePriorHvci(val);
@@ -339,6 +356,16 @@ internal sealed class Config
 
     // Same shape and the same reason for the early exit as SetSigningFixPending
     // above: it is written on the way to a restart.
+    internal void SetSigningFixSentToFirmware(bool value)
+    {
+        if (SigningFixSentToFirmware == value) return;
+        SigningFixSentToFirmware = value;
+        Persist();
+        Logger.Log($"CONFIG {SigningFixSentToFirmwareKey}={value.ToString().ToLower()}");
+    }
+
+    // Same shape and the same reason for the early exit as SetSigningFixPending
+    // above: it is written on the way to a restart.
     internal void SetSigningFixPriorHvci(SystemConfigChecker.HvciState? value)
     {
         if (SigningFixPriorHvci == value) return;
@@ -454,7 +481,9 @@ internal sealed class Config
                     $"update_check={UpdateCheck.ToString().ToLower()}",
                     $"star_clicked={StarClicked.ToString().ToLower()}",
                     $"signing_fix_pending={SigningFixPending.ToString().ToLower()}",
-                    $"{SigningFixPriorHvciKey}={PriorHvciText(SigningFixPriorHvci)}"
+                    $"{SigningFixPriorHvciKey}={PriorHvciText(SigningFixPriorHvci)}",
+                    $"{SigningFixSentToFirmwareKey}="
+                        + SigningFixSentToFirmware.ToString().ToLower()
                 };
                 if (!string.IsNullOrEmpty(Driver0323))
                     lines.Add($"driver_0323={Driver0323}");

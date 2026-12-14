@@ -56,6 +56,23 @@ public class ConfigTests : IDisposable
         }
     }
 
+    // The firmware trip is the one thing the fix does that the undo cannot
+    // reverse - Secure Boot has no OS API - so the record that it happened has
+    // to survive the restart it causes, or the undo would go on claiming it put
+    // everything back.
+    [Fact]
+    public void TheFirmwareTripRecordSurvivesARestart()
+    {
+        var cfg = Config.Load(_path);
+        Assert.False(cfg.SigningFixSentToFirmware);
+
+        cfg.SetSigningFixSentToFirmware(true);
+        Assert.True(Config.Load(_path).SigningFixSentToFirmware);
+
+        cfg.SetSigningFixSentToFirmware(false);
+        Assert.False(Config.Load(_path).SigningFixSentToFirmware);
+    }
+
     // A profile written by the build that recorded a bool. That bool was
     // written only where the reading was On, so that is what it means, and the
     // undo on that PC has to keep working across the upgrade rather than

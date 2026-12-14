@@ -525,7 +525,7 @@ internal static class TrayMenu
     // needs.
     internal static bool SelfStartAfterReboot(SigningFixPlan plan) =>
         plan.State == SigningFixState.NeedsFirmware
-        && ConfigFactView.HasStep(plan, SigningStep.RebootToFirmware);
+        && SigningFix.HasStep(plan.Steps, SigningStep.RebootToFirmware);
 
     internal static IReadOnlyList<ConfigFact> MergeConfigFacts(
         IEnumerable<IReadOnlyList<ConfigFact>> perDevice)
@@ -3752,23 +3752,6 @@ internal sealed class TrayApp : IDisposable
         _ => "unknown",
     };
 
-    // "SuspendBitLocker+DisableHvci+EnableTestSigning+Reboot" for the log, so a
-    // bug report says which steps this PC was actually offered rather than only
-    // which state the planner picked.
-    static string StepList(SigningFixPlan plan)
-    {
-        if (plan.Steps.Count == 0)
-            return "none";
-        var sb = new System.Text.StringBuilder();
-        for (var i = 0; i < plan.Steps.Count; i++)
-        {
-            if (i > 0)
-                sb.Append('+');
-            sb.Append(plan.Steps[i].ToString());
-        }
-        return sb.ToString();
-    }
-
     // The pending-fix marker, and this is its ONE writer: the runner elevates
     // and reboots, it does not keep its own copy of the config, so every
     // transition passes through here and the in-memory Config is never behind
@@ -3848,7 +3831,7 @@ internal sealed class TrayApp : IDisposable
         var plan = SigningFix.BuildPlan(
             state.SecureBoot, SystemConfigChecker.AsPlanReading(state.Hvci), state.TestSigning,
             resuming);
-        Logger.Log($"SIGNING_FIX_PLAN state={plan.State} steps={StepList(plan)} "
+        Logger.Log($"SIGNING_FIX_PLAN state={plan.State} steps={SigningFix.StepList(plan)} "
             + $"resuming={(resuming ? "true" : "false")} secureboot={Tri(state.SecureBoot)} "
             + $"hvci={state.Hvci} testsigning={Tri(state.TestSigning)}");
 
@@ -3946,14 +3929,17 @@ internal sealed class TrayApp : IDisposable
         // planner picked.
         var recordBeforeRun = _config.SigningFixPriorHvci;
         SystemConfigChecker.HvciState? recordedByThisRun = null;
-        if (recordBeforeRun is null && ConfigFactView.HasStep(plan, SigningStep.DisableHvci))
+        if (recordBeforeRun is null && SigningFix.HasStep(plan.Steps, SigningStep.DisableHvci))
         {
             recordedByThisRun = state.Hvci;
             _config.SetSigningFixPriorHvci(recordedByThisRun);
         }
 
+        // SIGNING_FIX_OUTCOME and not SIGNING_FIX_RUN: SigningFix.RunAsync logs
+        // that one, with the step list, as the run starts. Two lines under one
+        // name with different fields is a log a reader cannot tell apart.
         var outcome = await RunPlanAsync(plan).ConfigureAwait(true);
-        Logger.Log($"SIGNING_FIX_RUN state={plan.State} outcome={outcome}");
+        Logger.Log($"SIGNING_FIX_OUTCOME state={plan.State} outcome={outcome}");
 
         // A run that executed nothing takes its own record back, so a user who
         // declines the administrator prompt is not left with an Undo row for a
@@ -3969,20 +3955,23 @@ internal sealed class TrayApp : IDisposable
                 // sequence stops at the restart into firmware setup and the
                 // marker stays set - it is what brings the user back to the
                 // rest of the fix with one question at the next start.
-                System.Windows.Forms.MessageBox.Show(
-                    ConfigFactView.SigningFixFirmwareText(plan), TrayMenu.ProductName,
-                    System.Windows.Forms.MessageBoxButtons.OK,
-                    System.Windows.Forms.MessageBoxIcon.Information);
+                //
+                // And the trip itself is recorded, because it is the one change
+                // in this whole feature the undo cannot reverse: no OS API puts
+                // Secure Boot back either, so the undo has to name it rather
+                // than claim it restored everything.
+                //
+                // No dialog. The restart has already been accepted - this
+                // process has seconds left - and everything this would have
+                // said is in the confirmation the user read before she agreed.
+                _config.SetSigningFixSentToFirmware(true);
                 break;
             case InstallOutcome.Confirmed:
                 // Every step ran and the reboot is under way. Nothing is left
                 // to resume, so the marker is cleared; if the reboot wins that
                 // race the next start reads NothingToDo and clears it silently.
+                // No dialog here either, and for the same reason.
                 SetPendingSigningFix(false, "completed");
-                System.Windows.Forms.MessageBox.Show(
-                    ConfigFactView.SigningFixRebootingText(plan), TrayMenu.ProductName,
-                    System.Windows.Forms.MessageBoxButtons.OK,
-                    System.Windows.Forms.MessageBoxIcon.Information);
                 break;
             case InstallOutcome.Cancelled:
                 // UAC declined: the elevated script never started, so nothing
@@ -4003,6 +3992,11 @@ internal sealed class TrayApp : IDisposable
                     TrayMenu.ProductName,
                     System.Windows.Forms.MessageBoxButtons.OK,
                     System.Windows.Forms.MessageBoxIcon.Warning);
+                // A failed run is the one that leaves this PC somewhere - the
+                // HVCI write landed and bcdedit was refused - so the Undo row
+                // the text just pointed at has to be on the menu when she looks
+                // for it, not at the next poll tick.
+                RefreshConfigSection();
                 break;
         }
         return true;
@@ -4035,24 +4029,26 @@ internal sealed class TrayApp : IDisposable
     {
         var state = await ReadSigningStateAsync().ConfigureAwait(true);
         var recordBeforeRun = _config.SigningFixPriorHvci;
+        var sentToFirmware = _config.SigningFixSentToFirmware;
         var plan = SigningFix.BuildRevertPlan(
-            state.TestSigning, SystemConfigChecker.AsPlanReading(state.Hvci), recordBeforeRun);
-        Logger.Log($"SIGNING_REVERT_PLAN state={plan.State} steps={StepList(plan)} "
+            state.TestSigning, SystemConfigChecker.AsPlanReading(state.Hvci), recordBeforeRun,
+            sentToFirmware);
+        Logger.Log($"SIGNING_REVERT_PLAN state={plan.State} steps={SigningFix.StepList(plan)} "
             + $"testsigning={Tri(state.TestSigning)} hvci={state.Hvci} "
-            + $"prior_hvci={Config.PriorHvciText(recordBeforeRun)}");
+            + $"prior_hvci={Config.PriorHvciText(recordBeforeRun)} "
+            + $"sent_to_firmware={(sentToFirmware ? "true" : "false")}");
 
+        // NothingToDo is the only state with no work here: the undo is never
+        // blocked - turning test signing off is permitted with Secure Boot on
+        // or off - so BuildRevertPlan has only ever returned NothingToDo or
+        // Ready, and a branch for a blocked undo would be a dialog nothing can
+        // reach.
         if (!ConfigFactView.SigningFixOffersRun(plan))
         {
-            var nothing = plan.State == SigningFixState.NothingToDo;
             System.Windows.Forms.MessageBox.Show(
-                nothing
-                    ? ConfigFactView.SigningFixNothingToRevertText()
-                    : ConfigFactView.SigningFixBlockedText(plan),
-                TrayMenu.ProductName,
+                ConfigFactView.SigningFixNothingToRevertText(), TrayMenu.ProductName,
                 System.Windows.Forms.MessageBoxButtons.OK,
-                nothing
-                    ? System.Windows.Forms.MessageBoxIcon.Information
-                    : System.Windows.Forms.MessageBoxIcon.Warning);
+                System.Windows.Forms.MessageBoxIcon.Information);
             return;
         }
 
@@ -4086,6 +4082,11 @@ internal sealed class TrayApp : IDisposable
             // user to finish something she just undid. It goes with the
             // one-shot self-start, which has nothing left to resume.
             SetPendingSigningFix(false, "revert");
+            // And the firmware-trip record goes with it: the dialog below is
+            // where this app says, once, that Secure Boot is the one thing it
+            // cannot put back. Keeping the record past that would re-say it on
+            // every later undo of a fix this one already took back.
+            _config.SetSigningFixSentToFirmware(false);
         }
         _config.SetSigningFixPriorHvci(
             TrayMenu.HvciRecordAfterRevert(recordBeforeRun, outcome));
@@ -4097,7 +4098,8 @@ internal sealed class TrayApp : IDisposable
                     ConfigFactView.SigningFixRevertDoneText(
                         plan,
                         priorHvciUnreadable:
-                            recordBeforeRun == SystemConfigChecker.HvciState.Unreadable),
+                            recordBeforeRun == SystemConfigChecker.HvciState.Unreadable,
+                        sentToFirmware: sentToFirmware),
                     TrayMenu.ProductName,
                     System.Windows.Forms.MessageBoxButtons.OK,
                     System.Windows.Forms.MessageBoxIcon.Information);

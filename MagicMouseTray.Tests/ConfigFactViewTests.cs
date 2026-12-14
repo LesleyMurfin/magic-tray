@@ -310,20 +310,15 @@ public class ConfigFactViewTests
         Assert.Contains(SigningStep.RebootToFirmware, plan.Steps);
         Assert.True(ConfigFactView.SigningFixOffersRun(plan));
 
-        var text = ConfigFactView.SigningFixFirmwareText(plan);
-        Assert.Contains("Secure Boot", text, StringComparison.Ordinal);
-        Assert.Contains(
-            "cannot be turned off from inside Windows", text, StringComparison.Ordinal);
-        Assert.Contains("never touches the setting", text, StringComparison.Ordinal);
-        // What she is about to see, and exactly what to change on it.
-        Assert.Contains(
-            "WHAT YOU NEED TO DO ON THE SCREEN THAT IS COMING UP", text, StringComparison.Ordinal);
-        Assert.Contains("- Set it to Disabled.", text, StringComparison.Ordinal);
-        Assert.Contains("Security, Boot or Authentication", text, StringComparison.Ordinal);
-        // Exactly one question is left after the firmware screen, and the user
-        // has to be told that before she walks into it.
-        Assert.Contains("only question left", text, StringComparison.Ordinal);
-        AssertAscii(text, allowNewline: true);
+        // Everything the user needs for the firmware screen is in the ONE
+        // confirmation she reads before she agrees. There is no dialog after
+        // the restart has been accepted: it would have the seconds Windows
+        // takes to tear the session down to be read.
+        Assert.Contains("Set Secure Boot to Disabled", plan.Prompt, StringComparison.Ordinal);
+        Assert.Contains("Security or the Boot menu", plan.Prompt, StringComparison.Ordinal);
+        Assert.Contains("no program can do from inside Windows", plan.Prompt,
+            StringComparison.Ordinal);
+        AssertAscii(plan.Prompt, allowNewline: true);
     }
 
     [Fact]
@@ -350,26 +345,6 @@ public class ConfigFactViewTests
     [Fact]
     public void OutcomeDialogsClaimOnlyWhatHappened()
     {
-        var ready = Plan(
-            SigningFixState.Ready, SigningStep.SuspendBitLocker, SigningStep.DisableHvci,
-            SigningStep.EnableTestSigning, SigningStep.Reboot);
-        var rebooting = ConfigFactView.SigningFixRebootingText(ready);
-        Assert.Contains("rebooting now", rebooting, StringComparison.Ordinal);
-        Assert.Contains("watermark", rebooting, StringComparison.Ordinal);
-        Assert.Contains("BitLocker", rebooting, StringComparison.Ordinal);
-        // The way back is named where the user is told she is in Test Mode.
-        Assert.Contains(
-            ConfigFactView.SigningFixRevertLabel, rebooting, StringComparison.Ordinal);
-
-        // A plan that never suspended BitLocker must not claim it did. The undo
-        // line still names BitLocker, because the undo resumes it either way -
-        // what may not appear is the claim that this run suspended anything.
-        var noBitLocker = Plan(
-            SigningFixState.Ready, SigningStep.EnableTestSigning, SigningStep.Reboot);
-        Assert.DoesNotContain(
-            "BitLocker protection was suspended",
-            ConfigFactView.SigningFixRebootingText(noBitLocker), StringComparison.Ordinal);
-
         // UAC declined: the elevated script never started, so no partial change
         // may be implied anywhere in this text.
         var cancelled = ConfigFactView.SigningFixCancelledText();
@@ -413,7 +388,8 @@ public class ConfigFactViewTests
         var revert = Plan(
             SigningFixState.Ready, SigningStep.SuspendBitLocker, SigningStep.DisableTestSigning,
             SigningStep.EnableHvci, SigningStep.Reboot);
-        var done = ConfigFactView.SigningFixRevertDoneText(revert, priorHvciUnreadable: false);
+        var done = ConfigFactView.SigningFixRevertDoneText(
+            revert, priorHvciUnreadable: false, sentToFirmware: false);
 
         Assert.Contains("test signing is off", done, StringComparison.Ordinal);
         Assert.Contains("Memory integrity is back on", done, StringComparison.Ordinal);
@@ -429,7 +405,8 @@ public class ConfigFactViewTests
             SigningStep.Reboot);
         Assert.DoesNotContain(
             "Memory integrity is back on",
-            ConfigFactView.SigningFixRevertDoneText(forward, priorHvciUnreadable: false),
+            ConfigFactView.SigningFixRevertDoneText(
+                forward, priorHvciUnreadable: false, sentToFirmware: false),
             StringComparison.Ordinal);
 
         // The PC whose Memory integrity could not be read before the fix wrote
@@ -437,15 +414,27 @@ public class ConfigFactViewTests
         // leaves it off and the report says so rather than letting the user
         // believe everything went back.
         var unknown = ConfigFactView.SigningFixRevertDoneText(
-            forward, priorHvciUnreadable: true);
+            forward, priorHvciUnreadable: true, sentToFirmware: false);
         Assert.Contains(SigningFix.UnknownPriorHvci, unknown, StringComparison.Ordinal);
         Assert.DoesNotContain("Memory integrity is back on", unknown, StringComparison.Ordinal);
+
+        // The one thing the undo cannot put back, and only where this app
+        // really did send the user to the firmware screen. Secure Boot has no
+        // OS API, so a report that claimed the PC was wholly restored would be
+        // claiming an outcome nothing produced.
+        Assert.DoesNotContain("Secure Boot", done, StringComparison.Ordinal);
+        var afterFirmware = ConfigFactView.SigningFixRevertDoneText(
+            revert, priorHvciUnreadable: false, sentToFirmware: true);
+        Assert.Contains(SigningFix.SecureBootNotRestored, afterFirmware, StringComparison.Ordinal);
+        Assert.Contains("does not know whether it is on or off", afterFirmware,
+            StringComparison.Ordinal);
 
         // And never both: a restore that really happened says what it did, and
         // does not also claim it could not read the value it just put back.
         Assert.DoesNotContain(
             SigningFix.UnknownPriorHvci,
-            ConfigFactView.SigningFixRevertDoneText(revert, priorHvciUnreadable: true),
+            ConfigFactView.SigningFixRevertDoneText(
+                revert, priorHvciUnreadable: true, sentToFirmware: false),
             StringComparison.Ordinal);
 
         var nothing = ConfigFactView.SigningFixNothingToRevertText();
@@ -466,14 +455,15 @@ public class ConfigFactViewTests
                 var plan = new SigningFixPlan(state, steps, "Prompt body.", "A reason.");
                 AssertAscii(ConfigFactView.SigningFixBlockedText(plan), allowNewline: true);
                 AssertAscii(ConfigFactView.SigningFixResumeText(plan), allowNewline: true);
-                AssertAscii(ConfigFactView.SigningFixFirmwareText(plan), allowNewline: true);
-                AssertAscii(ConfigFactView.SigningFixRebootingText(plan), allowNewline: true);
-                AssertAscii(
-                    ConfigFactView.SigningFixRevertDoneText(plan, priorHvciUnreadable: false),
-                    allowNewline: true);
-                AssertAscii(
-                    ConfigFactView.SigningFixRevertDoneText(plan, priorHvciUnreadable: true),
-                    allowNewline: true);
+                foreach (var unreadable in new[] { false, true })
+                {
+                    foreach (var firmware in new[] { false, true })
+                    {
+                        AssertAscii(
+                            ConfigFactView.SigningFixRevertDoneText(plan, unreadable, firmware),
+                            allowNewline: true);
+                    }
+                }
             }
         }
 

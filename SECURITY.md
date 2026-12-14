@@ -23,6 +23,12 @@ signing**. Accepting that one dialog lets the app, in a single elevated pass:
 - run `bcdedit /set testsigning on`, which makes Windows load kernel drivers nobody has checked;
 - reboot the PC.
 
+The elevated pass is handed to `powershell.exe` as a base64 `-EncodedCommand`, not as a `.ps1`
+file in `%TEMP%`: a script file would be writable by any process running as the same user, which
+could swap its contents between the write and the administrator prompt the user is about to
+accept. The only file involved is the status sidecar the elevated side writes its result into,
+and that can affect what the tray *reports*, never what runs elevated.
+
 All of that is **one** confirmation dialog listing every step, and **one** UAC prompt. There is
 no second question in the middle of the sequence, by design: splitting it would mean several UAC
 prompts for one decision the user already made. Nothing here runs from a poll, from a menu open,

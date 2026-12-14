@@ -86,8 +86,18 @@ internal enum SigningFixState
 internal sealed record SigningFixPlan(
     SigningFixState State,
     IReadOnlyList<SigningStep> Steps,   // ordered, only the steps this PC actually needs
-    string Prompt,                      // the ONE confirmation: every step, the reboot, BitLocker, revert
-    string? BlockedReason);
+    // The ONE confirmation: every step, the reboot, BitLocker, the revert.
+    // Empty on a plan with no steps - NothingToDo and Unavailable run nothing,
+    // so no caller shows this, and the words those two states DO show are
+    // BlockedReason plus ConfigFactView's own dialogs. A second full-length
+    // copy of a dialog nobody displays is only something to drift out of step.
+    string Prompt,
+    string? BlockedReason,
+    // Unavailable because Secure Boot is still on after the firmware trip, as
+    // a fact rather than as prose the view has to sniff BlockedReason for. It
+    // is the one refusal with a next move, and the dialog that offers that
+    // move branches on this.
+    bool SecureBootBlocked = false);
 
 internal static class SigningFix
 {
@@ -210,19 +220,9 @@ internal static class SigningFix
         // Secure Boot was turned back on.
         if (!needHvci && !needTestSigning)
         {
-            return new SigningFixPlan(
-                SigningFixState.NothingToDo,
-                [],
-                // One sentence on purpose. Prompt is shown at the two call
-                // sites that run something, and this state runs nothing: the
-                // dialog a user actually sees here is
-                // ConfigFactView.SigningFixNothingToDoText. The record still
-                // owes a prompt, but a second full-length copy of a dialog
-                // nobody displays is only something to drift out of step.
-                "There is nothing to fix: this PC is already set up to load the mouse's "
-                + "self-signed scroll driver, so Magic Tray will not ask for administrator and "
-                + "will not restart this PC.",
-                null);
+            // No prompt: nothing runs from this state, and the dialog the user
+            // actually sees is ConfigFactView.SigningFixNothingToDoText.
+            return new SigningFixPlan(SigningFixState.NothingToDo, [], string.Empty, null);
         }
 
         if (secureBootOn == true)
@@ -237,16 +237,12 @@ internal static class SigningFix
                 const string reason =
                     "Secure Boot is still on, so Test Mode still cannot be turned on. Secure Boot "
                     + "is a firmware setting and no program can change it from inside Windows.";
+                // No prompt either, same reason: what the user sees is
+                // ConfigFactView.SigningFixBlockedText, built from
+                // BlockedReason and from the Secure Boot flag.
                 return new SigningFixPlan(
-                    SigningFixState.Unavailable,
-                    [],
-                    // One sentence, same reason as the NothingToDo prompt
-                    // above: nothing runs from this state, so what the user
-                    // sees is ConfigFactView.SigningFixBlockedText, built from
-                    // BlockedReason rather than from this line.
-                    "The fix stopped: Secure Boot is still on, nothing was changed, and Magic "
-                    + "Tray will not restart this PC again on its own.",
-                    reason);
+                    SigningFixState.Unavailable, [], string.Empty, reason,
+                    SecureBootBlocked: true);
             }
 
             List<SigningStep> firmwareSteps =
@@ -304,22 +300,26 @@ internal static class SigningFix
     //
     // null means this app has no record: it has not turned Memory integrity off
     // here, or the run that was going to was cancelled before anything ran.
+    //
+    // sentToFirmware is this app's record that it restarted this PC into the
+    // firmware setup screen (Config.SigningFixSentToFirmware). The undo cannot
+    // put Secure Boot back - that is the same physics that made the firmware
+    // trip necessary in the first place - so where the record says the trip
+    // happened, the confirmation names Secure Boot as the one thing it is
+    // leaving off. Default false: a PC with no record was never sent anywhere,
+    // and the undo has nothing to say about a setting this app never reached.
     internal static SigningFixPlan BuildRevertPlan(
-        bool? testSigningOn, bool? hvciOn, SystemConfigChecker.HvciState? priorHvci)
+        bool? testSigningOn, bool? hvciOn, SystemConfigChecker.HvciState? priorHvci,
+        bool sentToFirmware = false)
     {
         bool needTestSigning = testSigningOn != false;
         bool needHvci = priorHvci == SystemConfigChecker.HvciState.On && hvciOn != true;
 
         if (!needTestSigning && !needHvci)
         {
-            return new SigningFixPlan(
-                SigningFixState.NothingToDo,
-                [],
-                // Not displayed either: the undo's own nothing-to-do dialog is
-                // ConfigFactView.SigningFixNothingToRevertText.
-                "There is nothing to undo: this PC is already back the way it was, so Magic Tray "
-                + "will not ask for administrator and will not restart this PC.",
-                null);
+            // Not displayed either: the undo's own nothing-to-do dialog is
+            // ConfigFactView.SigningFixNothingToRevertText.
+            return new SigningFixPlan(SigningFixState.NothingToDo, [], string.Empty, null);
         }
 
         List<SigningStep> steps = [SigningStep.SuspendBitLocker];
@@ -329,7 +329,7 @@ internal static class SigningFix
             steps.Add(SigningStep.EnableHvci);
         steps.Add(SigningStep.Reboot);
         return new SigningFixPlan(
-            SigningFixState.Ready, steps, RevertPrompt(steps, priorHvci), null);
+            SigningFixState.Ready, steps, RevertPrompt(steps, priorHvci, sentToFirmware), null);
     }
 
     // ---- the one confirmation --------------------------------------------
@@ -424,8 +424,10 @@ internal static class SigningFix
 
     // IReadOnlyList has no Contains / IndexOf of its own, and these two run
     // over a list of at most four entries, so a plain scan is both the cheapest
-    // and the clearest answer - no LINQ allocation on a UI path.
-    static bool HasStep(IReadOnlyList<SigningStep> steps, SigningStep step)
+    // and the clearest answer - no LINQ allocation on a UI path. internal
+    // because the views ask the same question of the same step list, and two
+    // copies of it is one too many.
+    internal static bool HasStep(IReadOnlyList<SigningStep> steps, SigningStep step)
     {
         for (int i = 0; i < steps.Count; i++)
             if (steps[i] == step)
@@ -472,7 +474,9 @@ internal static class SigningFix
     const string BitLockerLines =
         "If BitLocker or Device Encryption is protecting this drive, Magic Tray suspends that "
         + "protection for this one restart first, and stops without changing anything if the "
-        + "suspend fails.\nThat is what stops Windows asking for the 48-digit recovery key: you "
+        + "suspend fails - turning protection straight back on (manage-bde -protectors -enable) "
+        + "unless a boot setting has already changed, where only the restart can safely do it."
+        + "\nThat is what stops Windows asking for the 48-digit recovery key: you "
         + "will not need the key, and protection is active again when Windows comes back. On a "
         + "drive that is not protected, that step does nothing.";
 
@@ -595,7 +599,11 @@ internal static class SigningFix
             + "- When Windows is back, answer Yes to the one question Magic Tray asks, and it "
             + "finishes the rest on its own.\n"
             + "That screen belongs to your PC's manufacturer, not to Windows, so Magic Tray "
-            + "cannot click it for you. That is why it has to be you.",
+            + "cannot click it for you. That is why it has to be you.\n"
+            + "If you decide to change Secure Boot on some LATER visit to that screen instead, "
+            + "start this fix again from the Magic Tray menu first: the BitLocker suspension "
+            + "below covers only the next restart, and changing Secure Boot after it has expired "
+            + "is what makes Windows ask for the 48-digit recovery key.",
             "BEFORE YOU SAY YES\n"
             + "THIS PC WILL RESTART IMMEDIATELY, into the firmware setup screen instead of into "
             + "Windows. Save your work now.\n"
@@ -619,12 +627,55 @@ internal static class SigningFix
         + "off, so it does not guess: Memory integrity is left off. You can turn it back on in "
         + "Windows Security -> Device security -> Core isolation.";
 
+    // The one thing the undo cannot do, and the only honest way to end a dialog
+    // that otherwise says "back the way it was": Secure Boot is firmware, there
+    // is no OS API for it, and the trip to the firmware screen only ever worked
+    // because the USER flipped it. So the undo names it, says where it is, and
+    // claims nothing about its current value - this app records that it sent
+    // the user to that screen, never what she did when she got there.
+    internal const string SecureBootNotRestored =
+        "WHAT THIS UNDO CANNOT PUT BACK\n"
+        + "- Secure Boot. Magic Tray restarted this PC into its firmware setup screen during the "
+        + "fix so you could turn Secure Boot off, and no program can turn it back on from inside "
+        + "Windows - Magic Tray does not know whether it is on or off right now.\n"
+        + "- To turn it back on yourself: restart into that same firmware (UEFI) setup screen, "
+        + "find Secure Boot under Security, Boot or Authentication, and set it to Enabled.\n"
+        + "- Do that AFTER this undo's restart has finished, and start the undo from this menu "
+        + "first if you want BitLocker suspended for it: changing Secure Boot with protection "
+        + "active is what makes Windows ask for the 48-digit recovery key.";
+
     static string RevertPrompt(
-        IReadOnlyList<SigningStep> steps, SystemConfigChecker.HvciState? priorHvci)
+        IReadOnlyList<SigningStep> steps, SystemConfigChecker.HvciState? priorHvci,
+        bool sentToFirmware)
     {
+        // What this pass actually changes, built from its own steps for the
+        // same reason ChangesSection is: the undo can be an HVCI-only pass
+        // (Memory integrity back on, Test Mode already off), and a dialog that
+        // promised the watermark would go on that PC would be describing work
+        // that is not in the plan.
+        var changes = new StringBuilder("WHAT THIS CHANGES ON THIS PC\n");
+        if (HasStep(steps, SigningStep.DisableTestSigning))
+        {
+            changes.Append("- The \"Test Mode\" watermark is gone and Windows loads only drivers "
+                + "it trusts again.\n");
+            changes.Append("- Any self-signed driver stops loading: if this mouse was relying on "
+                + "one, scroll stops working after the restart, while the pointer and the "
+                + "battery percent keep working.\n");
+        }
+        if (HasStep(steps, SigningStep.EnableHvci))
+        {
+            changes.Append("- Memory integrity (Core isolation) is back on, which is the state "
+                + "Windows ships with (Enabled = 1 under HypervisorEnforcedCodeIntegrity).\n");
+        }
+        changes.Append("- BitLocker protection is suspended for just this one restart, exactly "
+            + "as the fix did it, and is active again when Windows comes back.");
+
         return Block(
         [
-            "This puts this PC back the way it was, before the driver signing fix.",
+            sentToFirmware
+                ? "This puts back everything the driver signing fix changed inside Windows. One "
+                    + "thing it cannot put back is Secure Boot, which is named below."
+                : "This puts this PC back the way it was, before the driver signing fix.",
             "WHAT HAPPENS NOW\n" + NumberedSteps(steps),
             priorHvci == SystemConfigChecker.HvciState.Unreadable
                 && !HasStep(steps, SigningStep.EnableHvci)
@@ -639,14 +690,8 @@ internal static class SigningFix
             + "THIS PC WILL RESTART at the end of the list above, on its own. Save your work "
             + "now.\n"
             + AdminOnce,
-            "WHAT THIS CHANGES ON THIS PC\n"
-            + "- The \"Test Mode\" watermark is gone and Windows loads only drivers it trusts "
-            + "again.\n"
-            + "- Any self-signed driver stops loading: if this mouse was relying on one, scroll "
-            + "stops working after the restart, while the pointer and the battery percent keep "
-            + "working.\n"
-            + "- BitLocker protection is suspended for just this one restart, exactly as the fix "
-            + "did it, and is active again when Windows comes back.",
+            changes.ToString(),
+            sentToFirmware ? SecureBootNotRestored : string.Empty,
             "TO REDO\n"
             + "One click: \"Fix driver signing\" on this same menu runs the fix again from the "
             + "start.",
@@ -681,15 +726,30 @@ internal static class SigningFix
         return true;
     }
 
+    // "SuspendBitLocker+DisableHvci+EnableTestSigning+Reboot" for the log, so a
+    // bug report says which steps this PC was actually offered rather than only
+    // which state the planner picked. One copy, read by the runner here and by
+    // every TrayApp log line about a plan.
+    internal static string StepList(SigningFixPlan plan)
+    {
+        if (plan.Steps.Count == 0)
+            return "none";
+        var sb = new StringBuilder();
+        for (int i = 0; i < plan.Steps.Count; i++)
+        {
+            if (i > 0)
+                sb.Append('+');
+            sb.Append(plan.Steps[i].ToString());
+        }
+        return sb.ToString();
+    }
+
     internal static string StatusSidecarPath(long nonce) =>
         Path.Combine(Path.GetTempPath(), $"mm-signing-{ProcIdSegment()}-{ValidateNonce(nonce)}.status");
 
-    internal static string ScriptPath(long nonce) =>
-        Path.Combine(Path.GetTempPath(), $"mm-signing-{ProcIdSegment()}-{ValidateNonce(nonce)}.ps1");
-
-    // Both segments cross the elevation boundary as part of a file name on both
-    // sides, so both are rendered as plain digits and nothing else - same rule
-    // and same reason as DeviceRepair.ValidateNonce.
+    // Both segments cross the elevation boundary as part of the sidecar's file
+    // name on both sides, so both are rendered as plain digits and nothing else
+    // - same rule and same reason as DeviceRepair.ValidateNonce.
     static string ValidateNonce(long nonce)
     {
         if (nonce <= 0)
@@ -1039,12 +1099,10 @@ internal static class SigningFix
         // The only thing the outcome alone cannot say: which restart was asked
         // for. steps= below carries the direction and everything else.
         var needsResume = HasStep(plan.Steps, SigningStep.RebootToFirmware);
-        var stepList = string.Join(",", plan.Steps);
-        Logger.Log($"SIGNING_FIX_RUN state={plan.State} steps={stepList}");
+        Logger.Log($"SIGNING_FIX_RUN state={plan.State} steps={StepList(plan)}");
 
         var nonce = AttemptNonce.Next();
         var script = BuildScript(plan, nonce);
-        var scriptPath = ScriptPath(nonce);
         var statusPath = StatusSidecarPath(nonce);
 
         (bool Started, bool Declined, string Token, string Detail) run;
@@ -1053,7 +1111,7 @@ internal static class SigningFix
             // The launch blocks until the elevated script exits or the sidecar
             // settles, so it goes on the thread pool and the UI thread stays
             // free. The UAC prompt is modal to the user, not to us.
-            run = await Task.Run(() => LaunchElevated(scriptPath, script, statusPath))
+            run = await Task.Run(() => LaunchElevated(script, statusPath))
                 .ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -1117,23 +1175,39 @@ internal static class SigningFix
         return InstallOutcome.Confirmed;
     }
 
-    // Same elevation shape as DeviceRepair.LaunchElevated: write the script,
-    // ShellExecute it with Verb=runas, and poll the status sidecar because
-    // ExitCode is unavailable once UseShellExecute is true. Two differences,
-    // both forced by the reboot:
+    // ShellExecute with Verb=runas, then poll the status sidecar because
+    // ExitCode is unavailable once UseShellExecute is true. Three differences
+    // from DeviceRepair.LaunchElevated, all of them deliberate:
     //   - Declined is reported separately. Process.Start raises Win32 1223 when
     //     the UAC prompt is dismissed, and that is a user decision, not a fault.
     //   - the sidecar carries a detail block after the token, so bcdedit's
     //     refusal can be quoted back to the user word for word.
+    //   - the script is passed as -EncodedCommand and NEVER written to disk.
+    //     A .ps1 in %TEMP% is writable by every process running as this user,
+    //     and the window between writing it and the elevated powershell.exe
+    //     opening it is a window in which another process can replace its
+    //     contents - on the one feature whose entire purpose is to produce an
+    //     administrator prompt the user is about to accept. The command line
+    //     is handed to CreateProcess with the script already inside it, so
+    //     there is nothing to swap. Measured: the largest plan this file can
+    //     build is 5,382 script characters, which is 14,378 characters of
+    //     command line after base64 of UTF-16LE - well inside the 32,767
+    //     CreateProcess limit.
+    //
+    // The status sidecar stays a file: it is written by the elevated side and
+    // read by this one, so it cannot travel in a command line, and a swapped
+    // sidecar can only produce a wrong REPORT, never elevated code.
     static (bool Started, bool Declined, string Token, string Detail) LaunchElevated(
-        string scriptPath, string script, string statusPath)
+        string script, string statusPath)
     {
         try { File.Delete(statusPath); } catch { /* ignore */ }
-        File.WriteAllText(scriptPath, script);
+        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
         var psi = new ProcessStartInfo
         {
             FileName = "powershell.exe",
-            Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\"",
+            // No -ExecutionPolicy: that gate is about script FILES, and there
+            // is no longer a file here.
+            Arguments = $"-NoProfile -EncodedCommand {encoded}",
             UseShellExecute = true,
             Verb = "runas",
             // Hidden, because a visible console window is a close box, and

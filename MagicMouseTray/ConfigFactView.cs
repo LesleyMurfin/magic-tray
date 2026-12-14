@@ -324,16 +324,6 @@ internal static class ConfigFactView
         (plan.State == SigningFixState.Ready || plan.State == SigningFixState.NeedsFirmware)
         && plan.Steps.Count > 0;
 
-    internal static bool HasStep(SigningFixPlan plan, SigningStep step)
-    {
-        for (var i = 0; i < plan.Steps.Count; i++)
-        {
-            if (plan.Steps[i] == step)
-                return true;
-        }
-        return false;
-    }
-
     // Unavailable: the planner could not see enough of this PC to predict what
     // its own steps would do. BlockedReason is the planner's own wording and is
     // shown verbatim for the same reason a Detail is - a view that re-words a
@@ -343,14 +333,16 @@ internal static class ConfigFactView
     //
     // The one refusal that has a next move is Secure Boot still being on after
     // the firmware trip, so that case gets the toggle's name and location and
-    // an explicit offer to go round again. Keyed off the planner's reason, not
-    // off the state, because Unavailable is the only state that carries one.
+    // an explicit offer to go round again. Keyed off the plan's own flag: the
+    // planner knows which refusal this is, and a view that re-derived it by
+    // searching the refusal's prose would change meaning the next time a word
+    // in that prose changed.
     internal static string SigningFixBlockedText(SigningFixPlan plan)
     {
         var reason = plan.BlockedReason ?? "It could not read enough of this PC's current state "
             + "to predict what the steps would do, and it will not run a sequence whose effect "
             + "it cannot predict.";
-        var secureBoot = reason.Contains("Secure Boot", StringComparison.Ordinal);
+        var secureBoot = plan.SecureBootBlocked;
 
         var todo = "WHAT YOU NEED TO DO\n"
             + "- Nothing has been changed on this PC, so there is nothing to undo.\n";
@@ -412,10 +404,11 @@ internal static class ConfigFactView
         + "- Nothing. This PC is already in the state the undo would put it in.\n\n"
         + "OK closes this and changes nothing.";
 
-    // The undo ran. It is the mirror of SigningFixRebootingText and must keep
-    // the same two promises in the other direction: the reboot the user
-    // confirmed is under way, and the way back IN is still on the menu - a user
-    // who undid the fix by mistake is not locked out of redoing it.
+    // The undo ran: what it actually did, built from the plan's own steps and
+    // from this app's own records, never from what the undo was asked for. It
+    // keeps two promises: the reboot the user confirmed is under way, and the
+    // way back IN is still on the menu - a user who undid the fix by mistake is
+    // not locked out of redoing it.
     //
     // Keyed off the revert-only steps (SigningFix.cs: DisableTestSigning,
     // EnableHvci), never off the forward ones: the elevated script needs to
@@ -430,8 +423,13 @@ internal static class ConfigFactView
     // Enabled=0 over a value nobody measured; the undo will not guess what to
     // put back there, so there is no EnableHvci step - and a report that said
     // nothing about it would leave the user believing everything went back.
+    //
+    // sentToFirmware is this app's record that the fix restarted this PC into
+    // the firmware screen. Secure Boot is the one thing the undo cannot put
+    // back, so a report that stopped at "everything is back" would be the same
+    // over-claim in the other direction.
     internal static string SigningFixRevertDoneText(
-        SigningFixPlan plan, bool priorHvciUnreadable)
+        SigningFixPlan plan, bool priorHvciUnreadable, bool sentToFirmware)
     {
         var blocks = new List<string>(6)
         {
@@ -440,19 +438,22 @@ internal static class ConfigFactView
             + "- Nothing. Let the PC restart.",
         };
 
-        if (HasStep(plan, SigningStep.DisableTestSigning))
+        if (SigningFix.HasStep(plan.Steps, SigningStep.DisableTestSigning))
         {
             blocks.Add("After the reboot test signing is off: the Test Mode watermark goes from "
                 + "the desktop, and Windows stops loading the self-signed scroll driver, so the "
                 + "wheel goes back to however it behaved before the fix.");
         }
 
-        if (HasStep(plan, SigningStep.EnableHvci))
+        if (SigningFix.HasStep(plan.Steps, SigningStep.EnableHvci))
             blocks.Add("Memory integrity is back on, which is the state Windows ships with.");
         else if (priorHvciUnreadable)
             blocks.Add(SigningFix.UnknownPriorHvci);
 
-        if (HasStep(plan, SigningStep.SuspendBitLocker))
+        if (sentToFirmware)
+            blocks.Add(SigningFix.SecureBootNotRestored);
+
+        if (SigningFix.HasStep(plan.Steps, SigningStep.SuspendBitLocker))
         {
             blocks.Add("BitLocker protection is suspended for this one reboot, exactly as the "
                 + "fix itself did it, so the boot configuration change does not ask you for a "
@@ -483,77 +484,15 @@ internal static class ConfigFactView
         + "it.",
     });
 
-    // NeedsFirmware, accepted and run. Secure Boot is a firmware setting and no
-    // OS API can change it, so the sequence stops at the firmware restart and
-    // this text is the whole of the user's part: where the setting is, what to
-    // do there, and that exactly one question is left afterwards.
-    internal static string SigningFixFirmwareText(SigningFixPlan plan)
-    {
-        var blocks = new List<string>(6)
-        {
-            "This PC is restarting into its UEFI firmware setup screen now. Windows is not "
-            + "coming back until you are done there.",
-            "WHAT YOU NEED TO DO ON THE SCREEN THAT IS COMING UP\n"
-            + "- Find the setting named Secure Boot. It is usually under Security, Boot or "
-            + "Authentication.\n"
-            + "- Set it to Disabled.\n"
-            + "- Save and exit (F10 on most PCs). Windows starts again by itself.",
-            "Secure Boot cannot be turned off from inside Windows at all, which is why this "
-            + "restart exists: Magic Tray never touches the setting and cannot.",
-        };
-
-        if (HasStep(plan, SigningStep.SuspendBitLocker))
-        {
-            blocks.Add("BitLocker protection is suspended for this one restart so the firmware "
-                + "change does not ask you for a recovery key. Windows turns it back on by "
-                + "itself at the next boot.");
-        }
-
-        blocks.Add("WHAT HAPPENS WHEN WINDOWS IS BACK\n"
-            + "- Magic Tray starts itself once, through the one-time startup entry the "
-            + "confirmation named. Windows deletes that entry as it runs it.\n"
-            + "- Magic Tray asks once whether to finish the rest: Memory integrity off, test "
-            + "signing on, one more reboot. That is the only question left.\n"
-            + "- Answer Yes and it does the rest on its own.\n"
-            + "- If you left the firmware screen without changing Secure Boot, answer No: "
-            + "nothing else on this PC will have moved.");
-        return string.Join("\n\n", blocks);
-    }
-
-    // Ready, accepted and run: every step is done and the reboot is part of the
-    // sequence the user confirmed in plan.Prompt. The undo is named here
-    // because a user who can get into Test Mode is entitled to the way out of
-    // it on the same screen that told her she is in it.
-    internal static string SigningFixRebootingText(SigningFixPlan plan)
-    {
-        var blocks = new List<string>(5)
-        {
-            "The driver signing fix ran and this PC is rebooting now, as the confirmation said "
-            + "it would.",
-            "WHAT YOU NEED TO DO\n"
-            + "- Nothing. Let the PC restart, then try the scroll wheel.",
-        };
-
-        if (HasStep(plan, SigningStep.EnableTestSigning))
-        {
-            blocks.Add("After the reboot Windows shows a Test Mode watermark on the desktop - "
-                + "that watermark is the expected sign it worked. Open the Magic Tray menu then "
-                + "and the scroll driver should be loading.");
-        }
-
-        if (HasStep(plan, SigningStep.SuspendBitLocker))
-        {
-            blocks.Add("BitLocker protection was suspended for this one reboot so the boot "
-                + "configuration change does not ask you for a recovery key. Windows turns it "
-                + "back on by itself.");
-        }
-
-        blocks.Add("TO UNDO\n"
-            + "One click: " + SigningFixRevertLabel + " on the same menu puts test signing back "
-            + "off and Memory integrity back on, over one more reboot, with BitLocker suspended "
-            + "for that reboot the same way this one was.");
-        return string.Join("\n\n", blocks);
-    }
+    // There is deliberately NO post-run dialog on either accepted path. Both
+    // of them end in a restart that has already been accepted, so a dialog
+    // raised there has only the seconds Windows takes to tear the session down
+    // to be read, and every fact it carried - the firmware screen and what to
+    // change on it, the watermark, the BitLocker suspension, the one-time
+    // startup entry, the way to undo it - is in the one confirmation the user
+    // read BEFORE she agreed (SigningFix.FirmwarePrompt, ReadyPrompt). The
+    // dialogs that remain are the ones that run nothing: blocked, nothing to
+    // do, cancelled and failed.
 
     // UAC declined. The elevated script never started, so this claims no
     // partial change at all - not one step, not the reboot, not BitLocker.

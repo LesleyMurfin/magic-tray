@@ -90,7 +90,9 @@ public class SigningFixTests
         foreach (var testSigning in TriStates)
             foreach (var hvci in TriStates)
                 foreach (var prior in PriorHvciStates)
-                    yield return SigningFix.BuildRevertPlan(testSigning, hvci, prior);
+                    foreach (var sentToFirmware in new[] { false, true })
+                        yield return SigningFix.BuildRevertPlan(
+                            testSigning, hvci, prior, sentToFirmware);
     }
 
     static IEnumerable<SigningFixPlan> AllPlans()
@@ -263,23 +265,6 @@ public class SigningFixTests
         Assert.Null(plan.BlockedReason);
     }
 
-    [Fact]
-    public void APlanWithNoStepsNeverPromisesARestart()
-    {
-        foreach (var plan in new[]
-                 {
-                     SigningFix.BuildPlan(false, false, true, false),
-                     SigningFix.BuildPlan(true, true, false, resuming: true),
-                     SigningFix.BuildRevertPlan(
-                         testSigningOn: false, hvciOn: true, priorHvci: SystemConfigChecker.HvciState.On),
-                 })
-        {
-            Assert.Empty(plan.Steps);
-            Assert.DoesNotContain("WILL RESTART", plan.Prompt, StringComparison.Ordinal);
-            Assert.Contains("not restart this PC", plan.Prompt, StringComparison.Ordinal);
-        }
-    }
-
     // ---- the one confirmation --------------------------------------------
 
     [Fact]
@@ -289,6 +274,9 @@ public class SigningFixTests
         {
             if (plan.Steps.Count == 0)
                 continue;
+
+            // The scroll wheel is why she is reading this at all.
+            Assert.Contains("scroll wheel", plan.Prompt, StringComparison.Ordinal);
 
             // The reboot. It is the irreversible part of saying yes, so it is
             // shouted and it names the restart.
@@ -341,7 +329,28 @@ public class SigningFixTests
             Assert.Contains("one restart", plan.Prompt, StringComparison.Ordinal);
             Assert.Contains("48-digit recovery key", plan.Prompt, StringComparison.Ordinal);
             Assert.Contains("you will not need the key", plan.Prompt, StringComparison.Ordinal);
+
+            // The failure path turns protection straight back on, and under
+            // the no-silent-change rule a command this run may execute is a
+            // command the one confirmation names.
+            Assert.Contains("manage-bde -protectors -enable", plan.Prompt,
+                StringComparison.Ordinal);
         }
+    }
+
+    // -rebootcount 1 is spent by the first boot after the firmware visit, so a
+    // user who leaves Secure Boot alone that time and flips it on some later
+    // visit does it with protection active - which is the recovery-key prompt
+    // this whole suspend exists to avoid. The dialog that sends her there is
+    // the only place that can tell her.
+    [Fact]
+    public void TheFirmwarePromptSaysToStartAgainBeforeChangingSecureBootLater()
+    {
+        var plan = SigningFix.BuildPlan(true, true, false, resuming: false);
+
+        Assert.Contains("LATER visit", plan.Prompt, StringComparison.Ordinal);
+        Assert.Contains("start this fix again from the Magic Tray menu first", plan.Prompt,
+            StringComparison.Ordinal);
     }
 
     [Fact]
@@ -375,34 +384,6 @@ public class SigningFixTests
         Assert.DoesNotContain("watermark", plan.Prompt, StringComparison.Ordinal);
         Assert.Contains("NOT changed on this pass", plan.Prompt, StringComparison.Ordinal);
         Assert.Contains("asks you once more", plan.Prompt, StringComparison.Ordinal);
-    }
-
-    // The owner's complaint about the first version of this text was that the
-    // two things that matter - what the app does, and what SHE has to do - were
-    // buried in prose. The skeleton below is the answer, so it is pinned:
-    // headings she can scan for, and a step list where every line says who does
-    // it.
-    [Fact]
-    public void EveryRunnableFixPromptIsSectionedAndSaysWhoDoesEachStep()
-    {
-        foreach (var plan in ForwardPlans())
-        {
-            if (plan.Steps.Count == 0)
-                continue;
-
-            Assert.Contains("WHAT HAPPENS NOW\n", plan.Prompt, StringComparison.Ordinal);
-            Assert.Contains("WHAT YOU NEED TO DO\n", plan.Prompt, StringComparison.Ordinal);
-            Assert.Contains("BEFORE YOU SAY YES\n", plan.Prompt, StringComparison.Ordinal);
-            Assert.Contains("WHAT THIS CHANGES ON THIS PC\n", plan.Prompt, StringComparison.Ordinal);
-            Assert.Contains("TO UNDO\n", plan.Prompt, StringComparison.Ordinal);
-
-            // Every numbered step the app takes is tagged with its actor.
-            for (int i = 1; i <= plan.Steps.Count; i++)
-                Assert.Contains($"{i}. Magic Tray: ", plan.Prompt, StringComparison.Ordinal);
-
-            // The scroll wheel is why she is reading this at all.
-            Assert.Contains("scroll wheel", plan.Prompt, StringComparison.Ordinal);
-        }
     }
 
     // The one step Magic Tray cannot take, as an explicit line in the SAME
@@ -475,13 +456,28 @@ public class SigningFixTests
         Assert.DoesNotContain("YOU: ", plan.Prompt, StringComparison.Ordinal);
     }
 
+    // The owner's complaint about the first version of this text was that the
+    // two things that matter - what the app does, and what SHE has to do - were
+    // buried in prose. The skeleton is the answer, so it is pinned here with
+    // the numbering: headings she can scan for, and a numbered list where every
+    // line Magic Tray takes says so.
     [Fact]
     public void ThePromptNumbersExactlyTheStepsThisPcWillTake()
     {
         foreach (var plan in AllPlans())
         {
+            if (plan.Steps.Count > 0)
+            {
+                Assert.Contains("WHAT HAPPENS NOW\n", plan.Prompt, StringComparison.Ordinal);
+                Assert.Contains("WHAT YOU NEED TO DO\n", plan.Prompt, StringComparison.Ordinal);
+                Assert.Contains("BEFORE YOU SAY YES\n", plan.Prompt, StringComparison.Ordinal);
+                Assert.Contains(
+                    "WHAT THIS CHANGES ON THIS PC\n", plan.Prompt, StringComparison.Ordinal);
+            }
+
+            // Every numbered step the app takes is tagged with its actor.
             for (int i = 1; i <= plan.Steps.Count; i++)
-                Assert.Contains($"{i}. ", plan.Prompt, StringComparison.Ordinal);
+                Assert.Contains($"{i}. Magic Tray: ", plan.Prompt, StringComparison.Ordinal);
 
             // No step the plan does not contain: a numbered line one past the
             // end would mean the dialog describes work that will not happen.
@@ -756,6 +752,63 @@ public class SigningFixTests
 
         Assert.Equal(SigningFixState.Ready, plan.State);
         Assert.Null(plan.BlockedReason);
+    }
+
+    // The undo can be an HVCI-only pass: Test Mode is already off, Memory
+    // integrity is still off and this app's record says it turned it off. That
+    // plan does not run bcdedit at all, so a dialog promising the watermark
+    // would go and self-signed drivers would stop loading describes work that
+    // is not in the plan - the same rule ChangesSection keeps going forward.
+    [Fact]
+    public void TheUndoClaimsOnlyTheChangesItsOwnStepsMake()
+    {
+        var hvciOnly = SigningFix.BuildRevertPlan(
+            testSigningOn: false, hvciOn: false, priorHvci: SystemConfigChecker.HvciState.On);
+
+        Assert.Equal(
+            new[] { SigningStep.SuspendBitLocker, SigningStep.EnableHvci, SigningStep.Reboot },
+            hvciOnly.Steps);
+        Assert.DoesNotContain("watermark", hvciOnly.Prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "self-signed driver stops loading", hvciOnly.Prompt, StringComparison.Ordinal);
+        Assert.Contains("Memory integrity (Core isolation) is back on", hvciOnly.Prompt,
+            StringComparison.Ordinal);
+
+        // And the pass that does turn Test Mode off still says both.
+        var both = SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: false, priorHvci: SystemConfigChecker.HvciState.On);
+        Assert.Contains("watermark", both.Prompt, StringComparison.Ordinal);
+        Assert.Contains(
+            "self-signed driver stops loading", both.Prompt, StringComparison.Ordinal);
+    }
+
+    // Secure Boot is the one change in this feature that is not reversible by
+    // this app: the fix only ever got it turned off by sending the USER to the
+    // firmware screen, and no OS API brings it back. So an undo on that PC
+    // names it, says where to flip it, and claims nothing about its value now.
+    [Fact]
+    public void TheUndoNamesSecureBootAsTheOneThingItCannotPutBack()
+    {
+        var afterFirmware = SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: false, priorHvci: SystemConfigChecker.HvciState.On,
+            sentToFirmware: true);
+
+        Assert.Contains(SigningFix.SecureBootNotRestored, afterFirmware.Prompt,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("This puts this PC back the way it was", afterFirmware.Prompt,
+            StringComparison.Ordinal);
+        // No claim about the current value: this app recorded that it sent the
+        // user to that screen, never what she did when she got there.
+        Assert.Contains("does not know whether it is on or off", afterFirmware.Prompt,
+            StringComparison.Ordinal);
+
+        // No record of a firmware trip, nothing to say: this app never reached
+        // Secure Boot on that PC.
+        var neverSent = SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: false, priorHvci: SystemConfigChecker.HvciState.On);
+        Assert.DoesNotContain("Secure Boot", neverSent.Prompt, StringComparison.Ordinal);
+        Assert.Contains("This puts this PC back the way it was", neverSent.Prompt,
+            StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1130,22 +1183,15 @@ public class SigningFixTests
             1));
     }
 
-    // Both file names cross the elevation boundary - this process writes them,
-    // the elevated script rebuilds them from the same two segments - so the
-    // nonce has to be a positive number on both sides. Zero is the value a
-    // default-initialised counter has, which is the one that would collide
-    // between two runs.
+    // The sidecar's name crosses the elevation boundary - this process builds
+    // it and hands it to the elevated script - so the nonce has to be a
+    // positive number. Zero is the value a default-initialised counter has,
+    // which is the one that would collide between two runs.
     [Fact]
-    public void ANonPositiveNonceIsRefusedByBothFileNames()
+    public void ANonPositiveNonceIsRefused()
     {
         foreach (long nonce in new long[] { 0, -1 })
-        {
-            Assert.Throws<InvalidOperationException>(() => SigningFix.ScriptPath(nonce));
             Assert.Throws<InvalidOperationException>(() => SigningFix.StatusSidecarPath(nonce));
-        }
-
-        Assert.Contains("-1.ps1", SigningFix.ScriptPath(1), StringComparison.Ordinal);
-        Assert.Contains("-1.status", SigningFix.StatusSidecarPath(1), StringComparison.Ordinal);
     }
 
     // This script changes boot policy and nothing else, so it has no business
