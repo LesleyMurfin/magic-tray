@@ -20,10 +20,29 @@ internal sealed class LogitechBatteryDevice : IBatteryDevice
 {
     const ushort UP_VENDOR = 0xFF00;   // HID++ vendor-defined collection
     const byte DEV_INDEX   = 0xFF;     // direct-connect: addresses the device itself
-    const byte SW_ID       = 0x05;     // arbitrary software id (low nibble of byte3)
     const byte SHORT_ID    = 0x10;     // short report: 7 bytes total
     const byte LONG_ID     = 0x11;     // long report: 20 bytes total
     const int  TIMEOUT_MS  = 600;      // mirrors the per-read budget elsewhere in the app
+
+    // The HID++ software id - the low nibble of byte 3, and the only discriminator the protocol
+    // offers between two outstanding requests. It used to be the constant 0x05, which made every
+    // Root.GetFeature request byte-identical in the four bytes IsMatchingResponse compares:
+    // Root.GetFeature does not echo the feature id it was asked for, and both lookups here are
+    // function 0 on feature index 0. A device that was asleep when the 0x1000 lookup timed out,
+    // and pushed its answer afterwards, therefore had that frame accepted as the answer to the
+    // 0x1004 lookup - and byte 4, the Root feature INDEX of 0x1000, was then decoded as a
+    // percentage. A small index (4, 7, 11) passes MouseBatteryDevice.IsRealLevel, so the tray
+    // reported a single-digit battery, and BatteryAlertPolicy raised a low-battery alert, for a
+    // device that was full. Nothing flushes the ring behind a cancelled read, so the frame is
+    // still there on the next request.
+    //
+    // Rotated once per request instead. The reply to a request that is no longer outstanding
+    // now fails the byte-3 compare, which is what byte 3 is for.
+    static int _swIdSeq;
+
+    // 1..15, cycling. 0 is reserved by HID++ 2.0 for device-initiated notifications - the
+    // traffic byte 3 exists to refuse - so it is never issued.
+    static byte NextSwId() => (byte)((uint)Interlocked.Increment(ref _swIdSeq) % 15 + 1);
 
     readonly string _path;
 
@@ -125,9 +144,7 @@ internal sealed class LogitechBatteryDevice : IBatteryDevice
     // Resolves a HID++ 2.0 feature via Root (0x0000) GetFeature, then queries it for battery %.
     int ReadFeatureBattery(SafeFileHandle handle, byte reportId, int reportLen, ushort featureId, byte funcIndex)
     {
-        // Root.GetFeature(featureId): byte3 = 0x00 | swId (function 0 on the Root feature).
-        var rootReq = NewReport(reportId, reportLen, featureIndex: 0x00,
-            funcByte: (byte)(0x00 | SW_ID), arg0: (byte)(featureId >> 8), arg1: (byte)(featureId & 0xFF));
+        var rootReq = NewRootRequest(reportId, reportLen, featureId);
         // SendReceive issues exactly ONE ReadFile and hands that single frame to
         // IsMatchingResponse; there is no drain loop. So a frame the matcher rejects does not
         // cost one frame, it costs the whole read: this call returns null and ReadFeatureBattery
@@ -147,9 +164,7 @@ internal sealed class LogitechBatteryDevice : IBatteryDevice
         byte featureIndex = rootResp[4];
         if (featureIndex == 0) return -1; // feature absent on this device
 
-        // Query the feature: byte3 = (funcIndex << 4) | swId.
-        var req = NewReport(reportId, reportLen, featureIndex,
-            funcByte: (byte)((funcIndex << 4) | SW_ID), arg0: 0, arg1: 0);
+        var req = NewFeatureRequest(reportId, reportLen, featureIndex, funcIndex);
         var resp = SendReceive(handle, req, reportLen);
         if (resp is null) return -1;
 
@@ -169,7 +184,7 @@ internal sealed class LogitechBatteryDevice : IBatteryDevice
     // allocation-free: the markers are literals and the tuple never leaves the stack.
     //
     // Same level contract as the Apple paths (MouseBatteryDevice.IsRealLevel), floor 1: a real
-    // percentage ends AdaptivePoller.BestReading's scan of the group, so an unfloored 0 from a
+    // percentage ends AdaptivePoller.ReadDevice's scan of the group, so an unfloored 0 from a
     // dead interface would win over a live one's failure sentinel and alert at 0%.
     //
     // A rejected value is -1, never -2: -2 means "the battery report is not exposed", and a
@@ -180,6 +195,18 @@ internal sealed class LogitechBatteryDevice : IBatteryDevice
         MouseBatteryDevice.IsRealLevel(raw)
             ? (raw, "LOGI_BATTERY_OK")
             : (-1, raw == 0 ? "LOGI_BATTERY_ZERO" : "LOGI_BATTERY_BAD");
+
+    // Root.GetFeature(featureId): feature index 0, function 0, and a software id this request
+    // owns. The feature id travels in arg0/arg1 and is NOT echoed in the reply, so byte 3 is the
+    // whole of what tells one Root lookup's answer from another's.
+    internal static byte[] NewRootRequest(byte reportId, int len, ushort featureId) =>
+        NewReport(reportId, len, featureIndex: 0x00, funcByte: NextSwId(),
+            arg0: (byte)(featureId >> 8), arg1: (byte)(featureId & 0xFF));
+
+    // Query the resolved feature: byte 3 = (funcIndex << 4) | swId.
+    internal static byte[] NewFeatureRequest(byte reportId, int len, byte featureIndex, byte funcIndex) =>
+        NewReport(reportId, len, featureIndex,
+            funcByte: (byte)((funcIndex << 4) | NextSwId()), arg0: 0, arg1: 0);
 
     static byte[] NewReport(byte reportId, int len, byte featureIndex, byte funcByte, byte arg0, byte arg1)
     {
@@ -198,13 +225,15 @@ internal sealed class LogitechBatteryDevice : IBatteryDevice
     // Internal and pure because everything around it in SendReceive needs a live HID handle,
     // and this rule is the part that can be proved without Logitech hardware.
     //
-    // byte 3 is (funcIndex << 4) | SW_ID, and it used to go uncompared while the comment over
+    // byte 3 is (funcIndex << 4) | swId, and it used to go uncompared while the comment over
     // the compare claimed it was being checked. A HID++ device also PUSHES notifications on the
     // feature index it was just queried on, and a battery feature is exactly the kind that
     // does; such a frame carries our report id and our feature index, so a two-byte compare
     // accepted it and ClassifyLevelByte read a stranger's byte 4 as a level. Byte 3 ties the
-    // frame to this request's function AND to our software id, which is what makes it our reply
-    // rather than another HID++ client's or the device's own event.
+    // frame to this request's function and to the software id that request was issued with,
+    // which is what makes it our reply rather than another HID++ client's, the device's own
+    // event, or - because the id is rotated per request, see NextSwId - our own earlier request
+    // whose answer arrived too late to be wanted.
     //
     // `transferred` is what GetOverlappedResult reported, and it is checked against 5 rather
     // than only against 0. The buffer comes from GC.AllocateArray, so a 1-4 byte transfer - a
@@ -217,10 +246,10 @@ internal sealed class LogitechBatteryDevice : IBatteryDevice
     //
     // 0xFF in byte 2 is a HID++ 2.0 error frame: its layout is [rid][devIndex][FF][failed
     // feature index][funcIndex<<4|swId][error code], so byte 4 - the byte both callers decode -
-    // is the echoed function byte, 0x05 for our requests, which reads as 5%. It is rejected as a
-    // VALUE, not left to the byte-2 compare, because nothing rejects a Root reply that names
-    // feature index 0xFF (only index 0 is treated as absent), and such a device could otherwise
-    // match its own error frames.
+    // is the echoed function byte, 1..15 for a Root request of ours, which reads as a 1-15%
+    // battery. It is rejected as a VALUE, not left to the byte-2 compare, because nothing
+    // rejects a Root reply that names feature index 0xFF (only index 0 is treated as absent),
+    // and such a device could otherwise match its own error frames.
     //
     // byte 1 is the HID++ device index, and leaving it out was the same class of hole byte 3
     // was. Our requests always address the device directly (DEV_INDEX = 0xFF); a receiver or any

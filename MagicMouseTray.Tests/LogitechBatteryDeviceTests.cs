@@ -104,6 +104,56 @@ public class LogitechBatteryDeviceTests
             Request(), Frame(0x10, 0x06, 0x05, payload: 55, devIndex: 0xFF), 7));
     }
 
+    // B3. GetBatteryPercent does two Root lookups on one open handle - 0x1000, then 0x1004 when
+    // the first answered negative - and Root.GetFeature echoes neither the feature id it was
+    // asked for nor anything else that tells the two apart. With a fixed software id every byte
+    // IsMatchingResponse compares was identical between them, so a device that was asleep when
+    // the first lookup timed out, and pushed its reply afterwards, had that frame accepted as
+    // the answer to the second: byte 4 then carried the Root feature INDEX of 0x1000, a small
+    // number that passes MouseBatteryDevice.IsRealLevel, and the tray reported a single-digit
+    // battery on a full device. Cancelling the read does not flush the input ring, so the frame
+    // really is waiting there on the next request.
+    //
+    // Rotating the id per request is the fix, and this is the property it has to have: the two
+    // Root requests differ in byte 3, and the stale reply matches only the request it was for.
+    [Fact]
+    public void RootRequests_RotateTheirSoftwareId_SoAStaleReplyMatchesOnlyItsOwnRequest()
+    {
+        var first = LogitechBatteryDevice.NewRootRequest(0x10, 7, 0x1000);
+        var second = LogitechBatteryDevice.NewRootRequest(0x10, 7, 0x1004);
+
+        Assert.NotEqual(first[3], second[3]);
+
+        // The late answer to the first lookup: the four compared bytes are the request's own,
+        // and byte 4 is the feature index Root resolved 0x1000 to.
+        var late = Frame(first[0], first[2], first[3], payload: 0x04);
+
+        Assert.True(LogitechBatteryDevice.IsMatchingResponse(first, late, 7));
+        Assert.False(LogitechBatteryDevice.IsMatchingResponse(second, late, 7));
+    }
+
+    // Both request builders draw from the same rotation, and neither may ever issue 0: HID++
+    // reserves software id 0 for device-initiated notifications, which is exactly the traffic
+    // byte 3 exists to refuse, so a request carrying it could be answered by the device's own
+    // events. The feature query's high nibble is its function index and is masked off here.
+    [Fact]
+    public void EveryRequest_CarriesARotatingNonReservedSoftwareId()
+    {
+        var seen = new HashSet<int>();
+        for (int i = 0; i < 64; i++)
+        {
+            int root = LogitechBatteryDevice.NewRootRequest(0x10, 7, 0x1000)[3] & 0x0F;
+            int query = LogitechBatteryDevice.NewFeatureRequest(0x10, 7, 0x06, 1)[3] & 0x0F;
+            Assert.NotEqual(0, root);
+            Assert.NotEqual(0, query);
+            seen.Add(root);
+            seen.Add(query);
+        }
+
+        // Rotating, not fixed: 64 consecutive requests cannot all land on one id.
+        Assert.True(seen.Count > 1);
+    }
+
     // A HID++ 2.0 error frame carries 0xFF in the feature-index byte, the failed feature in
     // byte 3 and the error code in byte 5 - so its byte 4 is the echoed function+swId byte,
     // which would decode as 5%. 0xFF has to be rejected as a value, not just as a mismatch:
