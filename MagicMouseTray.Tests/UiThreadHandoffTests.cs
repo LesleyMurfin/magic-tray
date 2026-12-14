@@ -17,7 +17,7 @@ namespace MagicMouseTray.Tests;
 /// Both halves were missing. ApplyWindowsDeviceState called
 /// DeviceEnable.Apply inline and then raised its MessageBox on whatever
 /// thread it happened to be on, which was the UI thread only because nothing
-/// had moved off it yet; RunDriverActionAsync awaited the driver offers with
+/// had moved off it yet; the three 0323 driver offers were awaited with
 /// no Task.Run and no ConfigureAwait, so the continuation after the package
 /// download resumed on the WPF dispatcher and ran a fifteen-minute
 /// WaitForExit there.
@@ -178,7 +178,7 @@ public class UiThreadHandoffTests
         var ui = new FakeUiThread();
 
         await Assert.ThrowsAsync<ArgumentNullException>(
-            () => UiDispatch.RunThenReport<int>(null!, _ => { }, _ => { }, ui.Marshal));
+            () => UiDispatch.RunThenReport((Func<int>)null!, _ => { }, _ => { }, ui.Marshal));
         await Assert.ThrowsAsync<ArgumentNullException>(
             () => UiDispatch.RunThenReport(() => 1, null!, _ => { }, ui.Marshal));
         await Assert.ThrowsAsync<ArgumentNullException>(
@@ -187,6 +187,14 @@ public class UiThreadHandoffTests
         // with nowhere to run but the worker thread.
         await Assert.ThrowsAsync<ArgumentNullException>(
             () => UiDispatch.RunThenReport(() => 1, _ => { }, _ => { }, null!));
+
+        // The awaited shape is the same seam and refuses the same way - the
+        // three 0323 radios are the callers that reach it.
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            () => UiDispatch.RunThenReport((Func<Task<int>>)null!, _ => { }, _ => { }, ui.Marshal));
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            () => UiDispatch.RunThenReport(
+                (Func<Task<int>>)(() => Task.FromResult(1)), _ => { }, _ => { }, null!));
 
         Assert.Equal(0, ui.Hops);
     }

@@ -39,7 +39,8 @@ internal static class UiDispatch
             // The window between the WPF host shutting down and the process
             // exiting (and any test host). Every caller that reaches here is
             // a worker - RunThenReport hands this its report after Task.Run,
-            // and RunDriverActionAsync calls it after awaiting one - and what
+            // and DriverInstaller raises its dialogs through here from the
+            // same place - and what
             // it carries is a modal, a tray icon repaint or a menu rebuild,
             // none of which may be touched from the thread pool. There is no
             // thread left that may legally run it, so it is dropped the way
@@ -115,8 +116,25 @@ internal static class UiDispatch
     /// the task for nobody to observe. marshal is
     /// <see cref="ToUiThread(Action)"/> in production.
     /// </remarks>
-    internal static async Task RunThenReport<T>(
+    internal static Task RunThenReport<T>(
         Func<T> work,
+        Action<T> report,
+        Action<Exception> failed,
+        Action<Action> marshal)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        // Task.Run below is what gets work() off the pump; wrapping its
+        // already-computed value is all FromResult does here.
+        return RunThenReport(() => Task.FromResult(work()), report, failed, marshal);
+    }
+
+    /// <summary>
+    /// The same hop for work that is already asynchronous - the 0323 driver
+    /// offers pull a package before they elevate - so one shape of this seam
+    /// serves both and neither grows its own gate, log line or release site.
+    /// </summary>
+    internal static async Task RunThenReport<T>(
+        Func<Task<T>> work,
         Action<T> report,
         Action<Exception> failed,
         Action<Action> marshal)
@@ -128,29 +146,38 @@ internal static class UiDispatch
         // nowhere for the report to run but the worker thread.
         ArgumentNullException.ThrowIfNull(marshal);
 
-        // ConfigureAwait(false): this continuation is the hop's own
-        // bookkeeping, and resuming it on the dispatcher would put the one
-        // thread this seam exists to keep free back in the queue.
-        var outcome = await Task.Run<(T Value, Exception? Failure)>(() =>
+        var value = default(T)!;
+        Exception? failure = null;
+        try
         {
-            try { return (work(), null); }
-            catch (Exception ex) { return (default(T)!, ex); }
-        }).ConfigureAwait(false);
+            // Task.Run even though work() returns a Task: an async method
+            // runs on its caller's thread until its first await, and the
+            // 0323 offers reach a consent dialog and a hash check before
+            // theirs. ConfigureAwait(false) because this continuation is the
+            // hop's own bookkeeping, and resuming it on the dispatcher would
+            // put the one thread this seam exists to keep free back in the
+            // queue.
+            value = await Task.Run(work).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+        }
 
         // Before the hop, not inside it: the hop can be dropped (no
         // dispatcher) or refused (one that is shutting down), and a refusal
         // raised before the work launched - DeviceEnable.Apply's guards - has
         // been written down nowhere else yet. Logging it here is what makes
         // "the report is lost, not the record" true.
-        if (outcome.Failure is { } carried)
+        if (failure is { } carried)
             Logger.Log($"UI_HOP_CARRIES_FAILURE err={carried.Message}");
 
         marshal(() =>
         {
-            if (outcome.Failure is { } failure)
-                failed(failure);
+            if (failure is { } thrown)
+                failed(thrown);
             else
-                report(outcome.Value);
+                report(value);
         });
     }
 }

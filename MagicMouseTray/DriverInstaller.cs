@@ -1488,10 +1488,16 @@ foreach ($id in $restart) {
     static void ShowInfo(string message)
     {
         Logger.Log($"DRIVER_INFO msg={message.Replace("\n", " ").Replace("\r", " ")}");
-        UiDispatch.ToUiThread(() => System.Windows.Forms.MessageBox.Show(
-            message,
-            "Magic Tray",
-            System.Windows.Forms.MessageBoxButtons.OK,
-            System.Windows.Forms.MessageBoxIcon.Information));
+        // A statement, so this takes the Action hop and not the Func one: the
+        // reason is in the log above, and with no pump left the dialog is
+        // dropped rather than raised on the worker that got here.
+        UiDispatch.ToUiThread(() =>
+        {
+            System.Windows.Forms.MessageBox.Show(
+                message,
+                "Magic Tray",
+                System.Windows.Forms.MessageBoxButtons.OK,
+                System.Windows.Forms.MessageBoxIcon.Information);
+        });
     }
 }

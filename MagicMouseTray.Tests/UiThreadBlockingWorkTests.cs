@@ -19,7 +19,7 @@ namespace MagicMouseTray.Tests;
 /// loop sits on the status sidecar for up to two minutes; RunDriverAction
 /// called the v1/v2 stock restore and "Fix battery reads" inline, and
 /// DriverInstaller.RunElevated waits on the elevated process for five
-/// minutes; RunDriverActionAsync awaited the three 0323 driver offers with no
+/// minutes; the three 0323 driver offers were awaited with no
 /// hop off the dispatcher at all, so a package download plus a fifteen-minute
 /// WaitForExit ran on the message pump. For the whole of each of those
 /// windows there is no menu, no icon repaint, no battery poll and no critical
@@ -29,10 +29,10 @@ namespace MagicMouseTray.Tests;
 /// clicks wrap their work in Task.Run and come back through the dispatcher to
 /// report, and so do StartRepairApply and StartStaleFilterRemoval. This table
 /// is that rule written down for every command instead of remembered at four
-/// call sites out of eleven: the id, the ceiling the click can really block
-/// for, and whether it has to leave the UI thread. The production handlers
-/// are built from the entries, the same way the consent dialogs are built
-/// from <see cref="TrayMenu.MutatingCommands"/>.
+/// call sites out of eleven: the id, and the ceiling the click can really
+/// block for. The production handlers are built from the entries, the same
+/// way the consent dialogs are built from
+/// <see cref="TrayMenu.MutatingCommands"/>.
 ///
 /// The ceilings are not opinions - each one is the wait the code actually
 /// performs, so the entries are pinned against the production constants
@@ -69,11 +69,6 @@ public class UiThreadBlockingWorkTests
             // for any length of time may not run inline, and work that blocks
             // on nothing may.
             Assert.Equal(command.Ceiling == TimeSpan.Zero, TrayMenu.MayRunOnUiThread(command));
-
-            // And the entry's own claim has to agree with it, so a row that
-            // names a fifteen-minute wait cannot also say it stays on the
-            // pump.
-            Assert.Equal(command.Ceiling > TimeSpan.Zero, command.RunsOffUiThread);
         }
 
         Assert.Equal(
@@ -211,7 +206,6 @@ public class UiThreadBlockingWorkTests
             Assert.True(
                 blocking.Ceiling > TimeSpan.Zero,
                 $"mutating command {mutating.Id} elevates, so it cannot have a zero ceiling");
-            Assert.True(blocking.RunsOffUiThread);
             Assert.False(TrayMenu.MayRunOnUiThread(blocking));
         }
     }
@@ -221,19 +215,19 @@ public class UiThreadBlockingWorkTests
     {
         // Blocks on nothing: the only shape that may stay on the pump.
         Assert.True(TrayMenu.MayRunOnUiThread(
-            new TrayBlockingCommand("opens-a-page", TimeSpan.Zero, RunsOffUiThread: false)));
+            new TrayBlockingCommand("opens-a-page", TimeSpan.Zero)));
 
         // One tick is still a wait.
         Assert.False(TrayMenu.MayRunOnUiThread(
-            new TrayBlockingCommand("one-tick", TimeSpan.FromTicks(1), RunsOffUiThread: true)));
+            new TrayBlockingCommand("one-tick", TimeSpan.FromTicks(1))));
 
-        // And the entry does not get to vote: a row that claims it runs inline
-        // while naming a fifteen-minute installer is refused on the ceiling,
-        // which is the claim that cannot be wrong by accident.
+        // The ceiling is the whole claim an entry makes - there is no second
+        // "runs off the UI thread" flag that could disagree with it - so a
+        // fifteen-minute installer is refused the pump on its ceiling alone.
         Assert.False(TrayMenu.MayRunOnUiThread(
-            new TrayBlockingCommand("claims-inline", TimeSpan.FromMinutes(15), RunsOffUiThread: false)));
+            new TrayBlockingCommand("installs-a-driver", TimeSpan.FromMinutes(15))));
         Assert.False(TrayMenu.MayRunOnUiThread(
-            new TrayBlockingCommand("two-minutes", TimeSpan.FromMinutes(2), RunsOffUiThread: true)));
+            new TrayBlockingCommand("two-minutes", TimeSpan.FromMinutes(2))));
     }
 
     [Fact]
@@ -254,9 +248,9 @@ public class UiThreadBlockingWorkTests
     {
         // The window this closes exists only because the work left the pump:
         // the menu is live for the whole five to twenty minutes an install
-        // runs, so a second click on a 0323 radio would enter
-        // DownloadV3DefaultBranchAsync beside the first and both would use
-        // the same zip path and the same extract directory.
+        // runs, so a second click on a 0323 radio would pull the pinned
+        // package beside the first and both would use the same staging path
+        // and the same extract directory.
         Assert.True(TrayMenu.TryStartCommand(TrayMenu.CommandV3KmdfInstall, out var free));
         try
         {
@@ -276,15 +270,19 @@ public class UiThreadBlockingWorkTests
         }
         finally
         {
-            TrayMenu.FinishCommand();
+            // Released by id, so only the holder opens it: the loser of the
+            // race above cannot free the run it was turned away by.
+            TrayMenu.FinishCommand(TrayMenu.CommandV3StockRestore);
+            Assert.False(TrayMenu.TryStartCommand(TrayMenu.CommandStartInWindows, out _));
+            TrayMenu.FinishCommand(TrayMenu.CommandV3KmdfInstall);
         }
 
         // And the gate opens again, or one install would cost the tray every
         // elevated command it has until the user restarts it.
         Assert.True(TrayMenu.TryStartCommand(TrayMenu.CommandStartInWindows, out _));
-        TrayMenu.FinishCommand();
+        TrayMenu.FinishCommand(TrayMenu.CommandStartInWindows);
         Assert.True(TrayMenu.TryStartCommand(TrayMenu.CommandRepairApply, out _));
-        TrayMenu.FinishCommand();
+        TrayMenu.FinishCommand(TrayMenu.CommandRepairApply);
     }
 
     [Fact]
@@ -317,7 +315,7 @@ public class UiThreadBlockingWorkTests
             Assert.True(thread.Join(TimeSpan.FromSeconds(30)), "a racing start never finished");
 
         Assert.Equal(1, won);
-        TrayMenu.FinishCommand();
+        TrayMenu.FinishCommand(TrayMenu.CommandV3PathAInstall);
 
         // Every loser was told what it lost to, so the log line a refused
         // click writes names the command it is waiting on.
