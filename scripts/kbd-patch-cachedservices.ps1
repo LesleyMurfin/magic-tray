@@ -412,16 +412,25 @@ function Test-BytesEqual {
 # name part that may itself contain '-' - which is why neither end is found by
 # counting separators.
 #
+# The address and the process id are BOTH optional, because every released
+# version of this script wrote backup-<subkey>-<namePart>-<yyyyMMdd-HHmmss>.bin
+# - no address, no pid - and those files are the originals of exactly the
+# keyboards this undo exists for. Refusing to read them would make "no backup
+# for this keyboard was found" a verdict contradicted by the directory it was
+# read from. An address-bearing name from another keyboard is still excluded:
+# the optional group has to be THIS -Mac, or the subkey literal has to follow
+# `backup-` directly.
+#
 # One record collects a backup per patch run, and the newest of them is the one
 # that matches the current pairing: Windows rebuilds these records when the
 # keyboard is paired again, so an older original describes a record that is no
 # longer there.
 function Select-NewestBackup {
     param([string]$Directory)
-    $pattern = '^backup-' + [regex]::Escape($Mac) +
-        '-(?<subkey>CachedServices|DynamicCachedServices)-(?<name>.+)-(?<stamp>\d{8}-\d{6}-\d+)\.bin$'
+    $pattern = '^backup-(?<mac>' + [regex]::Escape($Mac) + '-)?' +
+        '(?<subkey>CachedServices|DynamicCachedServices)-(?<name>.+)-(?<stamp>\d{8}-\d{6}(?:-\d+)?)\.bin$'
     try {
-        $files = @(Get-ChildItem -LiteralPath $Directory -Filter "backup-$Mac-*.bin" -File)
+        $files = @(Get-ChildItem -LiteralPath $Directory -Filter "backup-*.bin" -File)
     } catch {
         Write-Step "The backup directory $Directory could not be listed: $($_.Exception.Message)"
         return @()
@@ -435,6 +444,7 @@ function Select-NewestBackup {
             Subkey           = $parsed.Groups['subkey'].Value
             NamePart         = $parsed.Groups['name'].Value
             Stamp            = $parsed.Groups['stamp'].Value
+            HasAddress       = $parsed.Groups['mac'].Success
             FileName         = $file.Name
             FullName         = $file.FullName
             LastWriteTimeUtc = $file.LastWriteTimeUtc
@@ -471,7 +481,7 @@ function Invoke-SdpRestore {
 
     $backups = @(Select-NewestBackup -Directory $backupDir)
     if ($backups.Count -eq 0) {
-        Write-Step "NOTHING TO UNDO. No backup for this keyboard was found in $backupDir, so there is nothing to put back; nothing was read from or written to the registry. The unlock saves every original into that directory before it writes, so if it ran with a different -LogPath, point -LogPath at that directory and run -Restore again."
+        Write-Step "NOTHING TO UNDO. No backup for this keyboard was found in $backupDir - neither backup-<mac>-<subkey>-<value>-<stamp>.bin nor the address-less backup-<subkey>-<value>-<stamp>.bin that earlier versions wrote - so there is nothing to put back; nothing was read from or written to the registry. The unlock saves every original into that directory before it writes, so if it ran with a different -LogPath, point -LogPath at that directory and run -Restore again."
         Write-Step "Log: $(Get-LogRef)"
         exit 2
     }
@@ -481,6 +491,16 @@ function Invoke-SdpRestore {
         $path = "$base\$($backup.Subkey)"
         $source = "$($backup.Subkey)\$($backup.NamePart)"
         Write-Step "[$source] newest backup is $($backup.FileName)"
+        if (-not $backup.HasAddress) {
+            # Written before the address was in the name, so the file does not
+            # say which keyboard it came from: it could have been written for
+            # another keyboard paired on this PC. It is still an original
+            # either way, and what goes into the registry is decided below -
+            # the blob must not itself carry the unlock, and a record that
+            # already equals it is left alone - so the run says this and goes
+            # on rather than refusing the only backup the user has.
+            Write-Step "[$source] $($backup.FileName) carries no Bluetooth address in its name - an earlier version of this script wrote it - so it may have been written for another keyboard paired on this PC. It is checked as an original like any other before anything is written."
+        }
 
         # The record has to still be there, and still be binary. A value that
         # has gone is NOT one to recreate from an old blob: Windows rebuilds
