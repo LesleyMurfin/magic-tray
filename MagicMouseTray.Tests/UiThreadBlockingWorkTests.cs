@@ -137,11 +137,11 @@ public class UiThreadBlockingWorkTests
 
         // The two repair flows: one elevated step and the sidecar poll
         // DeviceRepair waits out, published from the constant that waits it.
-        Assert.Equal(TimeSpan.FromMinutes(2), DeviceRepair.SidecarWaitCeiling);
+        Assert.Equal(TimeSpan.FromMinutes(2), DeviceRepair.ElevatedCeiling);
         Assert.Equal(
-            DeviceRepair.SidecarWaitCeiling, Entry(TrayMenu.CommandRepairApply).Ceiling);
+            DeviceRepair.ElevatedCeiling, Entry(TrayMenu.CommandRepairApply).Ceiling);
         Assert.Equal(
-            DeviceRepair.SidecarWaitCeiling, Entry(TrayMenu.CommandStaleFilterRemoval).Ceiling);
+            DeviceRepair.ElevatedCeiling, Entry(TrayMenu.CommandStaleFilterRemoval).Ceiling);
 
         // The Boot Camp items open a documented page and wait on nothing: no
         // elevation, no pnputil, no WaitForExit.
