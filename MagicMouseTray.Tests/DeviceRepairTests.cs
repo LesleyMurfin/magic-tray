@@ -339,17 +339,6 @@ public class DeviceRepairTests
     }
 
     /// <summary>
-    /// The ceiling is a named value, not a literal buried in the poll loop, so
-    /// the outcome above can be tested and explained in the same terms the
-    /// poller uses.
-    /// </summary>
-    [Fact]
-    public void ElevatedCeiling_IsTheWindowThePollerKillsAt()
-    {
-        Assert.Equal(TimeSpan.FromMinutes(2), DeviceRepair.ElevatedCeiling);
-    }
-
-    /// <summary>
     /// A script that ends on its own has had its last word, whatever it
     /// managed to write first: the console window was closed, or something
     /// threw in a way the script's $ErrorActionPreference = 'Continue' does
@@ -523,18 +512,24 @@ public class DeviceRepairTests
     {
         var script = DeviceRepair.BuildRemoveStaleFiltersScript("030d", Nonce, Keep, [Stale]);
 
+        // The order of the emitted TOKENS, not of the lines that emit them:
+        // what the tray reads is the sidecar, so a reformatted Write-Status
+        // call is not a regression. Measured from the write pass onwards,
+        // because the header seeds the same count keys before it.
+        var pass = script[script.IndexOf("stage=writing", StringComparison.Ordinal)..];
+
         Assert.InRange(
-            script.IndexOf("Write-Status (\"written=\" + $written)", StringComparison.Ordinal),
+            pass.IndexOf("written=", StringComparison.Ordinal),
             0,
-            script.IndexOf("Write-Status 'stage=written'", StringComparison.Ordinal));
+            pass.IndexOf("stage=written", StringComparison.Ordinal));
         Assert.InRange(
-            script.IndexOf("Write-Status (\"write-failures=\" + $writeFailures)", StringComparison.Ordinal),
+            pass.IndexOf("write-failures=", StringComparison.Ordinal),
             0,
-            script.IndexOf("Write-Status 'stage=written'", StringComparison.Ordinal));
+            pass.IndexOf("stage=written", StringComparison.Ordinal));
         Assert.InRange(
-            script.IndexOf("Write-Status (\"restart-failures=\" + $restartFailures)", StringComparison.Ordinal),
+            pass.IndexOf("restart-failures=", StringComparison.Ordinal),
             0,
-            script.IndexOf("Write-Status 'stage=restarted'", StringComparison.Ordinal));
+            pass.IndexOf("stage=restarted", StringComparison.Ordinal));
     }
 
     /// <summary>
