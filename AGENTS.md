@@ -62,6 +62,15 @@ Full rule: `rule://adhd-always` · `skill://i-have-adhd` · charter RULE #13.
 | Docs | #40–43 pointers, chunk reads, **current state outranks history** |
 <!-- END CORE-RULES -->
 
+## PR triage & conditions closure
+
+When triaging, reviewing, or driving pull requests:
+
+1. **Audit all three PR surfaces:** inline code review threads, top-level PR comments (bot/reviewer summaries), and the PR body checklist.
+2. **Zero unattended triage conditions:** no open checkbox (`- [ ]`), unanswered comment feedback, or pending condition verdict is left behind.
+3. **Fix it, or record the deferral where this repo requires it:** in scope → implement and verify on the PR branch. Deferred or out of scope → name it in the PR body's `## Follow-ups` section, which `.ai/validators/pr-body-check.py` requires on every PR body (it must list linked issues or say `none`). Per charter RULE #13 item 4, do not open a GitHub issue unless the owner asked for one.
+4. **Close the body checklist:** tick every item in the **PR body** checklist (`- [x]`) with its resolution evidence (commit SHA, or the follow-up entry). Review threads are covered by rule 1; never edit another account's comment.
+
 ## Build & test (verification)
 
 Requires the **.NET 8 SDK on Windows** (CI is Windows-only for the app binary).
@@ -156,6 +165,7 @@ Populate from the real run. Chat narrative alone is not enough for ingest. The r
 
 - Branch off `main`; open **ready-for-review** PRs only (never draft).
 - Lesley is never asked, assigned or requested to merge or review. The owning bot merges its own PR once verified ready (required CI green, red-then-green tests, agent-checked preview where one applies, mergeable/clean, repo land rules). Merges never depend on bot review stamps.
+- Follow **PR triage & conditions closure**: audit all three PR surfaces (review threads, PR comments, body checklist), leave zero unattended `- [ ]` boxes, fix in scope or record the deferral under `## Follow-ups` in the PR body, and tick the body checklist with evidence.
 - Prefer smallest safe diff; evidence for every caller / blast claim.
 - Do not push directly to `main`.
 - DCO: every commit must include `Signed-off-by:`.
