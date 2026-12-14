@@ -326,14 +326,16 @@ internal static class ModeFlip
         return Refusal(ModeFlipOutcome.CycleInFlight, observed);
     }
 
-    // Is there a recorded setting for a restore to put back? The restore keys
-    // on exactly this pair of reads: with no parsable sentinel, or one naming
-    // no Apple-family filter, RestoreModeBCore observes the mouse and returns
-    // without elevating, writing or restarting anything (see the two refusals
-    // below). The consent dialog states the cost before any of that runs, so
-    // it reads this first: a user may not be charged an approval, a registry
-    // write and a device restart the click is not going to spend. Both reads
-    // are side-effect free.
+    // Is there a recorded setting for a restore to put back? Two reads say no,
+    // and they are the same two the restore itself keys on: no parsable
+    // sentinel at all, or one that parses and names no Apple-family filter in
+    // any recorded LowerFilters value. Either way there is no recorded value
+    // to write, so RestoreModeBCore answers from what it can SEE of the mouse
+    // and returns - NothingToRestoreResult, reached from both branches below -
+    // without elevating, writing or restarting anything. The consent dialog
+    // states the cost before any of that runs, so it reads this first: a user
+    // may not be charged an approval, a registry write and a device restart
+    // the click is not going to spend. Both reads are side-effect free.
     internal static bool HasRecordedRestore() =>
         TryParseSentinel(ReadAllTextOrNull(SentinelPath), out var sentinel)
         && sentinel is not null
@@ -378,12 +380,9 @@ internal static class ModeFlip
             // Nothing recorded means nothing to put back, so there is no gate
             // to pass - only what is true of the mouse instead, which is a
             // measurement and always has an answer.
-            var answer = NoRecordRestoreOutcome(status, observed);
-            Logger.Log($"{LogPrefix} phase=restore outcome={answer} reason=no_record");
-            return answer == ModeFlipOutcome.Ok
-                ? new ModeFlipResult(answer, -1, true,
-                    "Scroll mode is already active - there was nothing to restore.", observed)
-                : Refusal(answer, observed);
+            var answer = NothingToRestoreResult(null, status, observed);
+            Logger.Log($"{LogPrefix} phase=restore outcome={answer.Outcome} reason=no_record observed={observed}");
+            return answer;
         }
 
         // The recorded value only means what it meant on the stack it was
@@ -409,9 +408,15 @@ internal static class ModeFlip
         var recorded = RestoreSequence(sentinel);
         if (recorded is null)
         {
-            Logger.Log($"{LogPrefix} phase=restore outcome=RestoreFailed reason=no_family_filter");
-            return new ModeFlipResult(ModeFlipOutcome.RestoreFailed, -1, false,
-                HandRecoveryDetail(sentinel), observed);
+            // A record that describes no Mode B stands exactly where no record
+            // stands: there is nothing to write, so the verdict is whatever the
+            // mouse shows and nothing else. It used to be RestoreFailed on
+            // every reading - "your scroll wheel may be dead" handed to a user
+            // whose wheel was observably fine, from a branch that never let the
+            // measurement decide anything.
+            var answer = NothingToRestoreResult(sentinel, status, observed);
+            Logger.Log($"{LogPrefix} phase=restore outcome={answer.Outcome} reason=no_family_filter observed={observed}");
+            return answer;
         }
         Logger.Log($"{LogPrefix} phase=restore recorded={Render(recorded)}");
 
@@ -825,6 +830,31 @@ internal static class ModeFlip
         return observed == ModeBObservation.InModeB
             ? ModeFlipOutcome.Ok
             : ModeFlipOutcome.NoInstances;
+    }
+
+    // The whole answer for a restore with nothing to write back, used by both
+    // states that reach it: no record at all, and a record that parses while
+    // naming no scroll-mode filter to put back. They stand identically -
+    // nothing is elevated, nothing is written, nothing is restarted - so the
+    // verdict can only be what the mouse itself showed, which is why the
+    // outcome comes from NoRecordRestoreOutcome and not from the shape of the
+    // record. Nothing here may invent a dead wheel for a mouse seen scrolling,
+    // or for one that was not on the bus to be seen at all.
+    //
+    // A record that exists is quoted in the detail even so: its key and
+    // recorded value are the one thing a user recovering by hand cannot
+    // re-derive, and HandRecoveryDetail degrades to "names no scroll-mode
+    // filter to put back" when - as here - there is no Apple-family name in it.
+    internal static ModeFlipResult NothingToRestoreResult(
+        ModeFlipSentinel? sentinel, DriverStatus? status, ModeBObservation observed)
+    {
+        var outcome = NoRecordRestoreOutcome(status, observed);
+        if (outcome == ModeFlipOutcome.Ok)
+            return new ModeFlipResult(outcome, -1, true,
+                "Scroll mode is already active - there was nothing to restore.", observed);
+        return sentinel is null
+            ? Refusal(outcome, observed)
+            : new ModeFlipResult(outcome, -1, false, HandRecoveryDetail(sentinel), observed);
     }
 
     // The restore verdict from the two independent halves of the end state:
