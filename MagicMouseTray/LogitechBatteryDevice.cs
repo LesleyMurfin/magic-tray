@@ -20,7 +20,22 @@ internal sealed class LogitechBatteryDevice : IBatteryDevice
 {
     const ushort UP_VENDOR = 0xFF00;   // HID++ vendor-defined collection
     const byte DEV_INDEX   = 0xFF;     // direct-connect: addresses the device itself
-    const byte SW_ID       = 0x05;     // arbitrary software id (low nibble of byte3)
+    // HID++ software id, the low nibble of byte 3 and the only discriminator the protocol
+    // offers between two outstanding requests. It used to be the constant 0x05, which made
+    // every Root.GetFeature request byte-identical: Root.GetFeature echoes neither the feature
+    // id it was asked for nor anything else that tells two lookups apart, and both lookups in
+    // GetBatteryPercent are function 0 on feature index 0. A device that was asleep when the
+    // 0x1000 lookup timed out and pushed its answer afterwards therefore had that frame
+    // accepted as the reply to the 0x1004 lookup - and byte 4, the Root feature INDEX of
+    // 0x1000, was then decoded as a battery percentage. A small index (4, 7, 11) is inside
+    // 1..100, so the tray reported a single-digit battery on a full device. Cancelling the
+    // read does not flush the input ring, so the stale frame really is waiting there.
+    //
+    // Rotated once per request instead, 1..15: 0 is reserved by HID++ 2.0 for device-initiated
+    // notifications, which is exactly the traffic byte 3 has to be able to refuse.
+    static int _swIdSeq;
+
+    static byte NextSwId() => (byte)((uint)Interlocked.Increment(ref _swIdSeq) % 15 + 1);
     const byte SHORT_ID    = 0x10;     // short report: 7 bytes total
     const byte LONG_ID     = 0x11;     // long report: 20 bytes total
     const int  TIMEOUT_MS  = 600;      // mirrors the per-read budget elsewhere in the app
@@ -76,22 +91,70 @@ internal sealed class LogitechBatteryDevice : IBatteryDevice
     // Resolves a HID++ 2.0 feature via Root (0x0000) GetFeature, then queries it for battery %.
     int ReadFeatureBattery(SafeFileHandle handle, byte reportId, int reportLen, ushort featureId, byte funcIndex)
     {
-        // Root.GetFeature(featureId): byte3 = 0x00 | swId (function 0 on the Root feature).
-        var rootReq = NewReport(reportId, reportLen, featureIndex: 0x00,
-            funcByte: (byte)(0x00 | SW_ID), arg0: (byte)(featureId >> 8), arg1: (byte)(featureId & 0xFF));
+        var rootReq = NewRootRequest(reportId, reportLen, featureId);
         var rootResp = SendReceive(handle, rootReq, reportLen);
         if (rootResp is null) return -1;
         byte featureIndex = rootResp[4];
         if (featureIndex == 0) return -1; // feature absent on this device
 
-        // Query the feature: byte3 = (funcIndex << 4) | swId.
-        var req = NewReport(reportId, reportLen, featureIndex,
-            funcByte: (byte)((funcIndex << 4) | SW_ID), arg0: 0, arg1: 0);
+        var req = NewFeatureRequest(reportId, reportLen, featureIndex, funcIndex);
         var resp = SendReceive(handle, req, reportLen);
         if (resp is null) return -1;
 
         int pct = resp[4]; // % at offset 4 for both 0x1000 GetBatteryLevelStatus and 0x1004 GetStatus
         return pct is >= 0 and <= 100 ? pct : -1;
+    }
+
+    // Root.GetFeature(featureId): feature index 0, function 0, and a software id this request
+    // owns. The feature id travels in arg0/arg1 and is NOT echoed in the reply, so byte 3 is
+    // the whole of what tells one Root lookup's answer from another's.
+    internal static byte[] NewRootRequest(byte reportId, int len, ushort featureId) =>
+        NewReport(reportId, len, featureIndex: 0x00, funcByte: NextSwId(),
+            arg0: (byte)(featureId >> 8), arg1: (byte)(featureId & 0xFF));
+
+    // Query the resolved feature: byte 3 = (funcIndex << 4) | swId.
+    internal static byte[] NewFeatureRequest(byte reportId, int len, byte featureIndex, byte funcIndex) =>
+        NewReport(reportId, len, featureIndex,
+            funcByte: (byte)((funcIndex << 4) | NextSwId()), arg0: 0, arg1: 0);
+
+    // Decides whether the frame that arrived on this handle is the answer to `req`, before
+    // ReadFeatureBattery reads byte 4 as a Root feature index or as a battery percentage.
+    // Internal and pure because everything around it in SendReceive needs a live HID handle,
+    // and this rule is the part that can be proved without Logitech hardware.
+    //
+    // byte 3 is (funcIndex << 4) | swId and used to go uncompared while the comment over the
+    // compare claimed it was being checked. It ties the frame to this request's function AND
+    // to the software id that request was issued with, which is what makes it our reply rather
+    // than another function's, another HID++ client's, the device's own pushed notification on
+    // the feature index we just queried - a battery feature is exactly the kind that pushes
+    // those - or our own earlier request whose answer arrived too late to be wanted.
+    //
+    // byte 1 is the HID++ device index. Our requests always address the device directly
+    // (DEV_INDEX = 0xFF); a receiver or any other multiplexing interface carries frames for
+    // every paired device on one report id, and such a frame only has to share our feature
+    // index and our function|swId to be accepted - at which point byte 4 is a DIFFERENT
+    // device's battery reported as this row's. Discovery excludes receivers only by a short
+    // PID substring list, so any receiver model outside that list arrives here.
+    //
+    // 0xFF in byte 2 is a HID++ 2.0 error frame: its layout is [rid][devIndex][FF][failed
+    // feature index][funcIndex<<4|swId][error code], so byte 4 - the byte both callers decode -
+    // is the echoed function byte, which reads as a 1-15% battery. It is rejected as a VALUE,
+    // not left to the byte-2 compare, because nothing rejects a Root reply that names feature
+    // index 0xFF (only index 0 is treated as absent).
+    //
+    // `transferred` is checked against 5 rather than only against 0: a 1-4 byte transfer is a
+    // complete, correctly matching header with the payload still missing, which leaves byte 4
+    // at the buffer's zero and used to decode as a flat battery. Byte 4 is the first byte
+    // either caller reads, so 5 bytes is the minimum decodable frame. A count larger than the
+    // buffer is refused too - it cannot describe this read.
+    internal static bool IsMatchingResponse(byte[] request, byte[] response, int transferred)
+    {
+        if (request is null || response is null) return false;
+        if (request.Length < 4 || response.Length < 5) return false;
+        if (transferred < 5 || transferred > response.Length) return false;
+        if (response[2] == 0xFF) return false;
+        return response[0] == request[0] && response[1] == request[1]
+            && response[2] == request[2] && response[3] == request[3];
     }
 
     static byte[] NewReport(byte reportId, int len, byte featureIndex, byte funcByte, byte arg0, byte arg1)
@@ -127,12 +190,10 @@ internal sealed class LogitechBatteryDevice : IBatteryDevice
                     return null;
                 }
             }
-            if (!HidNative.GetOverlappedResult(handle, ref ov, out uint got, false) || got == 0)
+            if (!HidNative.GetOverlappedResult(handle, ref ov, out uint got, false))
                 return null;
 
-            // Match the response to our request (same feature index + swId).
-            if (buf[0] != req[0] || buf[2] != req[2]) return null;
-            return buf;
+            return IsMatchingResponse(req, buf, (int)got) ? buf : null;
         }
         finally { HidNative.CloseHandle(evt); }
     }

@@ -556,12 +556,103 @@ internal static class RepairPlanner
         return findings;
     }
 
-    internal static string MenuLabel(IReadOnlyList<RepairFinding> findings) => findings.Count switch
+    // Was every signal the rules can fire on actually resolved on this PC - and did every
+    // device the sweep attempted produce a snapshot to resolve it on?
+    //
+    // Three of those signals are tri-states whose null means "never measured": rule 2b fires
+    // only on FilterInStack == false, rule 2c only on PointerChildLive == false, and rule 2d
+    // only on LastBatteryPct == -2 (all three predicates are in PlanOne above). On a PC where
+    // DEVPKEY_Device_Stack is unreadable, where no Bluetooth COL01 child key exists, or where
+    // no poll has yet produced a reading for a connected keyboard, those read null, no rule
+    // fires, and the count of findings alone cannot tell "checked and clean" apart from
+    // "never checked".
+    //
+    // The shape of the test deliberately mirrors the reader's own probe gates, so a null that
+    // exists because nothing was probed ON PURPOSE is never counted as a gap. A device with no
+    // live BTHENUM instance is never probed at all - the "do not pay for devices this PC never
+    // had" discipline - so a catalog device this PC never owned must not drag the row down to
+    // the weaker claim. Likewise, nothing filter-like bound means there is no stack membership
+    // to read: on a connected Magic Keyboard no vendor scroll filter applies at all, so
+    // FilterInStack is null by construction and forever. A BOUND filter whose stack read failed
+    // is the real gap.
+    //
+    // LastBatteryPct is gated on the PID being a keyboard for the same reason: rule 2d is the
+    // only rule that reads a battery sentinel and DriverHealthChecker.IsKeyboardPid is its
+    // gate, so a mouse whose battery was never read is not a signal any rule could have fired
+    // on. A connected keyboard whose battery was never read is exactly that - the first menu
+    // open before the first poll result lands, and permanently on a live keyboard the poller is
+    // skipping.
+    //
+    // An EMPTY list is the third gap, and it is not a clean PC. A real sweep cannot produce
+    // one: DeviceSnapshotReader.Read walks DeviceSnapshotReader.CatalogPids and ReadPid returns
+    // a snapshot even for a catalog device this PC never owned, so zero snapshots means no
+    // sweep has run. TrayApp builds the repair row at construction from its field initialisers
+    // - MenuLabel([], [], 0) - and a first menu open whose sweep throws logs
+    // REPAIR_FINDINGS_FAIL and returns early without replacing that text, so without this the
+    // unqualified all-clear stood on screen from no evidence at all.
+    //
+    // The fourth gap is a device with NO snapshot, which the loop cannot see however carefully
+    // it reads what it was given: DeviceSnapshotReader.Read wraps every catalog PID in its own
+    // try/catch and a read that throws adds nothing to the list. attemptedDeviceCount carries
+    // the size of the sweep that produced it (DeviceSnapshotReader.AttemptedDeviceCount). The
+    // comparison is "<", never "!=": a caller with no sweep behind it has no count to give.
+    //
+    // The weakest evidence on the PC wins, because the row speaks for the whole PC.
+    static bool EvidenceComplete(IReadOnlyList<DeviceSnapshot> snapshots, int attemptedDeviceCount)
     {
-        0 => "No problems found",
-        1 => findings[0].Title,
-        _ => $"{findings.Count} problems found",
-    };
+        if (snapshots.Count == 0)
+            return false;
+        if (snapshots.Count < attemptedDeviceCount)
+            return false;
+        for (int i = 0; i < snapshots.Count; i++)
+        {
+            var snapshot = snapshots[i];
+            if (snapshot.BthenumLiveCount <= 0)
+                continue;
+            if (snapshot.PointerChildLive is null)
+                return false;
+            if (snapshot.BoundFilterName is not null && snapshot.FilterInStack is null)
+                return false;
+            if (snapshot.LastBatteryPct is null
+                && DriverHealthChecker.IsKeyboardPid(snapshot.Pid))
+                return false;
+        }
+        return true;
+    }
+
+    // Silence from the rules is not the same as a clean bill of health, so the zero-findings
+    // sentence is EARNED, not default: it is spoken only when EvidenceComplete holds, i.e.
+    // every signal a rule could have fired on was actually resolved, on every device the sweep
+    // attempted. Where a signal was not read - or a whole device never came back from the
+    // reader, or no sweep has run at all - the row says so instead, because otherwise a checker
+    // that could not read driver attachment, the pointer child, a keyboard's battery or a
+    // device at all would report that there are no problems, which is false reassurance from no
+    // evidence.
+    //
+    // One gap, one sentence: a device that threw is not a new KIND of ignorance, so it speaks
+    // the SAME degraded wording as an unread signal. docs/TEST-PLAN.md rows and
+    // docs/ENABLE-DISABLE.md are read off these two literals on hardware, and a third variant
+    // would be a silent contract break.
+    //
+    // attemptedDeviceCount defaults to 0 for callers with no sweep behind them: the list is
+    // then taken as the whole sweep.
+    //
+    // Incomplete evidence only ever softens the ALL-CLEAR. Once there is something to report,
+    // what was not measured is no longer the headline: the one- and many-finding arms are
+    // unchanged, so a confirmed fault keeps the bare fault voice the rest of the menu is ranked
+    // against (the PRECEDENCE note in ConfigFactView).
+    internal static string MenuLabel(
+        IReadOnlyList<RepairFinding> findings,
+        IReadOnlyList<DeviceSnapshot> snapshots,
+        int attemptedDeviceCount = 0) =>
+        findings.Count switch
+        {
+            0 => EvidenceComplete(snapshots, attemptedDeviceCount)
+                ? "No problems found"
+                : "No problems found - some checks could not run",
+            1 => findings[0].Title,
+            _ => $"{findings.Count} problems found",
+        };
 
     // ---- Scroll: the prompted probe -------------------------------------
     //
