@@ -883,7 +883,7 @@ public class MouseBatteryDeviceTests
     //
     // Three rules they all follow. The hook is [ThreadStatic] and static, so every one of them
     // clears it in a finally. Every blocked hook is released in that same finally, or the suite
-    // would leak a parked thread-pool worker per test for the rest of the run. And no two tests
+    // would leak a parked read thread per test for the rest of the run. And no two tests
     // share a PID or a path: the in-flight registry, the wedge backoff and the rotation are all
     // process-wide stores keyed by one or the other, for the same reason BatteryChannelMemory is
     // (DeviceRegistry.Discover rebuilds every device object on every poll).
@@ -1250,6 +1250,7 @@ public class MouseBatteryDeviceTests
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, "config.ini");
         var release = new ManualResetEventSlim(false);
+        var started = new ManualResetEventSlim(false);
         int launches = 0;
         try
         {
@@ -1261,6 +1262,7 @@ public class MouseBatteryDeviceTests
             MouseBatteryDevice.ReadCandidateHook = (_, _) =>
             {
                 Interlocked.Increment(ref launches);
+                started.Set();
                 release.Wait();
                 return 73;
             };
@@ -1271,6 +1273,11 @@ public class MouseBatteryDeviceTests
                 Assert.Equal(-1, mouse.GetBatteryPercent(
                     perRead: TimeSpan.FromMilliseconds(80), walkBudget: TimeSpan.FromMilliseconds(400)));
                 Assert.True(mouse.LastReadMeasuredNothing);
+                // The abandoned read is still running, so the count below is about reads that
+                // really started - waited for rather than assumed, because "the read never began"
+                // and "the read began and was abandoned" are different things and only the second
+                // one is what polls 2 and 3 are supposed to find.
+                Assert.True(started.Wait(TimeSpan.FromSeconds(30)), "the first read never started");
                 // Three polls, three nothings - and the channel is still remembered. The
                 // three-strike forget counts measured failures only.
                 Assert.Equal(learned, cfg.GetBatteryChannel(pid));

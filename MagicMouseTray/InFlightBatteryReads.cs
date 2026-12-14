@@ -12,7 +12,7 @@ internal enum CandidateOutcome
     // is the only outcome that is evidence of anything.
     Answered,
     // The read overran its budget and was abandoned. The native call is still running on a
-    // parked worker and may still answer, to nobody. NOTHING was measured.
+    // parked thread and may still answer, to nobody. NOTHING was measured.
     Abandoned,
     // No read was launched at all: an earlier read of this path is still inside HID.
     AlreadyRunning,
@@ -35,11 +35,22 @@ internal readonly record struct CandidateRead(int Pct, CandidateOutcome Outcome,
 //
 // MouseBatteryDevice.ReadCandidate ends in HidD_GetInputReport / HidD_GetFeature: a synchronous,
 // uncancellable native call that a wedged interface never returns from. The only honest way to
-// bound it is to run it on a pooled worker, wait the budget and ABANDON it - the worker stays
+// bound it is to run it on another thread, wait the budget and ABANDON it - that thread stays
 // parked until the driver releases it, which on a permanently wedged interface is never. That is
 // the cost, it is paid knowingly, and this type exists to pay it at most once per path: without
 // the registry every poll would launch a fresh read of the same wedged path and leak one more
-// worker, forever.
+// thread, forever.
+//
+// A DEDICATED background thread, not Task.Run. The thread pool is the wrong place to park a call
+// that may never return: the pool is also what runs AdaptivePoller's poll loop, its per-device
+// guard and every continuation the tray marshals, and the pool only injects replacement workers
+// at about one or two a second. Two wedged interfaces on a two-core machine are enough for the
+// NEXT read's body never to be scheduled at all before its own budget runs out - which does not
+// just slow the tray down, it makes a read that was never attempted indistinguishable from one
+// the device refused. A parked dedicated thread costs its stack and nothing else, so it is
+// bounded in the one resource that cannot starve anything. The stack reserve is cut to 256 KB
+// because the body is one P/Invoke, and the thread is a background thread so a parked read can
+// never hold the process open at tray shutdown.
 //
 // Static, for the same reason BatteryChannelMemory is: DeviceRegistry.Discover rebuilds every
 // MouseBatteryDevice on every poll cycle, so a registry held in an instance field would be empty
@@ -80,7 +91,7 @@ internal static class InFlightBatteryReads
                 return new CandidateRead(-1, CandidateOutcome.AlreadyRunning, TimeSpan.Zero);
             }
 
-            read = Task.Run(body);
+            read = Launch(body);
             _pending[path] = read;
         }
 
@@ -114,8 +125,30 @@ internal static class InFlightBatteryReads
         // Its own token, because this is not a failed read and must never be read as one: the
         // device was not asked and did not refuse. A reporter grepping MOUSE_CHANNEL_FAIL must
         // not find this, and nothing downstream may turn it into a claim about the device.
-        Logger.Log($"MOUSE_READ_ABANDONED device={deviceName} path={path} after={budget} (read still inside HID, worker parked; nothing measured - not an absent device, not an answer)");
+        Logger.Log($"MOUSE_READ_ABANDONED device={deviceName} path={path} after={budget} (read still inside HID, thread parked; nothing measured - not an absent device, not an answer)");
         return new CandidateRead(-1, CandidateOutcome.Abandoned, Stopwatch.GetElapsedTime(started));
+    }
+
+    // One read, on a thread of its own. See the type comment for why this is not Task.Run.
+    //
+    // RunContinuationsAsynchronously so the fault-observing continuation above can never run on
+    // the read's own thread - that thread may be the one still inside HID.
+    static Task<int> Launch(Func<int> body)
+    {
+        var done = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(
+            () =>
+            {
+                try { done.SetResult(body()); }
+                catch (Exception ex) { done.SetException(ex); }
+            },
+            maxStackSize: 256 * 1024)
+        {
+            IsBackground = true,
+            Name = "mt-battery-read",
+        };
+        thread.Start();
+        return done.Task;
     }
 
     // True while a read of this path is still parked. Test-visible so the "no second read" rule

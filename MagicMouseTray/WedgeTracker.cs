@@ -4,9 +4,9 @@ namespace MagicMouseTray;
 // Per-interface memory of reads that never answered, so the battery walk stops paying for a
 // wedged interface on every poll.
 //
-// An abandoned read is not a free failure. Task.Run cannot cancel a blocking HID IOCTL, so the
-// abandoned call keeps a thread-pool worker until the driver releases it - on a permanently
-// wedged interface, never (InFlightBatteryReads). Without this memory the walk would come back
+// An abandoned read is not a free failure. Nothing can cancel a blocking HID IOCTL, so the
+// abandoned call keeps the thread it was launched on until the driver releases it - on a
+// permanently wedged interface, never (InFlightBatteryReads). Without this memory the walk would come back
 // to that interface every tick: the in-flight registry would refuse the relaunch while the first
 // call is parked, but the moment it ever returns the next tick parks another one, and the walk
 // would spend its budget reaching an interface that has not answered in hours instead of the
@@ -17,7 +17,7 @@ namespace MagicMouseTray;
 // each consecutive outage - 1, 2, 4, then BackoffCeilingPolls polls - and stops growing there, so
 // a permanently wedged path is still retried once every BackoffCeilingPolls + 1 polls for the
 // life of the process. At DrainRateTracker's 30-minute floor for a device with no reading that is
-// one retry - and so at most one newly parked worker - every 4.5 hours, which is the residual
+// one retry - and so at most one newly parked thread - every 4.5 hours, which is the residual
 // this cannot close: ending it needs a cancellable read, which the synchronous HID IOCTL does not
 // offer.
 //

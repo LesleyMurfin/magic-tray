@@ -177,8 +177,8 @@ internal sealed class MouseBatteryDevice : IBatteryDevice
     // Wall-clock budget for ONE candidate read.
     //
     // The read ends in HidD_GetInputReport / HidD_GetFeature, which is synchronous and cannot be
-    // cancelled, so "bounded" here means the WALK is bounded: the read runs on a pooled worker,
-    // the walk waits this long, and an overrun is abandoned with the worker left parked
+    // cancelled, so "bounded" here means the WALK is bounded: the read runs on a thread of its
+    // own, the walk waits this long, and an overrun is abandoned with that thread left parked
     // (InFlightBatteryReads). 1.5 s is chosen against what an honest read costs rather than
     // against a round number: the slowest one this file performs is a v1/v2 node where both
     // channels are tried - TryInput90's three IOCTLs with two 50 ms sleeps between them, then
@@ -1130,7 +1130,7 @@ internal static class BatteryChannelMemory
     //
     // A strike is counted by the learned read's CALL SITE, and only when that read actually
     // MEASURED a failure. An abandoned read - the native call overran
-    // MouseBatteryDevice.CandidateReadBudget and was left parked on a worker - counts nothing:
+    // MouseBatteryDevice.CandidateReadBudget and was left parked on its own thread - counts nothing:
     // its result is discarded wherever it eventually lands, and a read that never completed is
     // no evidence that the remembered channel stopped working. Before the walk was bounded the
     // abandoned task still ran to completion through this store and spent a strike nobody
