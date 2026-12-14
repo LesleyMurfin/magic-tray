@@ -413,7 +413,7 @@ public class ConfigFactViewTests
         var revert = Plan(
             SigningFixState.Ready, SigningStep.SuspendBitLocker, SigningStep.DisableTestSigning,
             SigningStep.EnableHvci, SigningStep.Reboot);
-        var done = ConfigFactView.SigningFixRevertDoneText(revert);
+        var done = ConfigFactView.SigningFixRevertDoneText(revert, priorHvciUnreadable: false);
 
         Assert.Contains("test signing is off", done, StringComparison.Ordinal);
         Assert.Contains("Memory integrity is back on", done, StringComparison.Ordinal);
@@ -428,7 +428,24 @@ public class ConfigFactViewTests
             SigningFixState.Ready, SigningStep.EnableTestSigning, SigningStep.DisableHvci,
             SigningStep.Reboot);
         Assert.DoesNotContain(
-            "Memory integrity is back on", ConfigFactView.SigningFixRevertDoneText(forward),
+            "Memory integrity is back on",
+            ConfigFactView.SigningFixRevertDoneText(forward, priorHvciUnreadable: false),
+            StringComparison.Ordinal);
+
+        // The PC whose Memory integrity could not be read before the fix wrote
+        // Enabled=0 over it: there is nothing to restore it TO, so the undo
+        // leaves it off and the report says so rather than letting the user
+        // believe everything went back.
+        var unknown = ConfigFactView.SigningFixRevertDoneText(
+            forward, priorHvciUnreadable: true);
+        Assert.Contains(SigningFix.UnknownPriorHvci, unknown, StringComparison.Ordinal);
+        Assert.DoesNotContain("Memory integrity is back on", unknown, StringComparison.Ordinal);
+
+        // And never both: a restore that really happened says what it did, and
+        // does not also claim it could not read the value it just put back.
+        Assert.DoesNotContain(
+            SigningFix.UnknownPriorHvci,
+            ConfigFactView.SigningFixRevertDoneText(revert, priorHvciUnreadable: true),
             StringComparison.Ordinal);
 
         var nothing = ConfigFactView.SigningFixNothingToRevertText();
@@ -451,7 +468,12 @@ public class ConfigFactViewTests
                 AssertAscii(ConfigFactView.SigningFixResumeText(plan), allowNewline: true);
                 AssertAscii(ConfigFactView.SigningFixFirmwareText(plan), allowNewline: true);
                 AssertAscii(ConfigFactView.SigningFixRebootingText(plan), allowNewline: true);
-                AssertAscii(ConfigFactView.SigningFixRevertDoneText(plan), allowNewline: true);
+                AssertAscii(
+                    ConfigFactView.SigningFixRevertDoneText(plan, priorHvciUnreadable: false),
+                    allowNewline: true);
+                AssertAscii(
+                    ConfigFactView.SigningFixRevertDoneText(plan, priorHvciUnreadable: true),
+                    allowNewline: true);
             }
         }
 

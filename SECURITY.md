@@ -89,9 +89,11 @@ No bounty is offered. Please give a fix a reasonable window before disclosing pu
 - **The tray app** (`MagicMouseTray`) — privilege handling, the user-initiated driver install
   paths, anything it writes under `HKLM`, and the local log at `%APPDATA%\MagicMouseTray`.
 - **The driver-signing fix** — the elevated script behind **Fix driver signing**, its revert, the
-  pending-fix marker it stores through the firmware reboot, and the confirmation dialog that
-  gates all of it. Anything that performs a step the dialog did not name, performs any step
-  without the dialog, or lets a stale marker resume a sequence the user declined.
+  pending-fix marker it stores through the firmware reboot, the one-time `HKCU` `RunOnce` entry
+  it writes alongside that marker so the tray can come back and ask the one remaining question,
+  and the confirmation dialog that gates all of it. Anything that performs a step the dialog did
+  not name, performs any step without the dialog, lets that entry outlive the one boot it was
+  written for, or lets a stale marker resume a sequence the user declined.
 - **The registry / SDP patch script** `scripts/kbd-patch-cachedservices.ps1`, which edits the
   cached Bluetooth service record for a paired Magic Keyboard.
 - **The elevated diagnostic scripts** `scripts/capture-state.ps1`,

@@ -635,37 +635,126 @@ public class TrayMenuTests
     [Fact]
     public void UndoRow_OnlyWhereThisAppHasSomethingToPutBack()
     {
+        var on = SystemConfigChecker.HvciState.On;
+
         // Test signing on is this app's own doing and always earns the way out,
-        // whatever Memory integrity reads and whether or not the flag survived.
+        // whatever Memory integrity reads and whether or not the record
+        // survived.
         Assert.True(TrayMenu.SigningRevertHasWork(
-            true, SystemConfigChecker.HvciState.On, false));
-        Assert.True(TrayMenu.SigningRevertHasWork(true, null, false));
+            true, SystemConfigChecker.HvciState.On, null));
+        Assert.True(TrayMenu.SigningRevertHasWork(true, null, null));
 
         // The half-applied PC: the elevated pass wrote HVCI Enabled=0 and
-        // bcdedit was then refused, so test signing never came on. The flag was
-        // written when the user accepted the plan, so the undo is still there.
+        // bcdedit was then refused, so test signing never came on. The record
+        // was written when the user accepted the plan, so the undo is still
+        // there.
         Assert.True(TrayMenu.SigningRevertHasWork(
-            false, SystemConfigChecker.HvciState.Off, true));
+            false, SystemConfigChecker.HvciState.Off, on));
 
         // The user turned Memory integrity off herself and this app never ran.
         // Offering an undo here would promise to put back a state this app
         // never changed - and the plan behind it would turn a protection on
         // that the owner deliberately turned off.
         Assert.False(TrayMenu.SigningRevertHasWork(
-            false, SystemConfigChecker.HvciState.Off, false));
+            false, SystemConfigChecker.HvciState.Off, null));
 
         // The common OEM PC: Memory integrity was never configured at all, so
         // there is no "off" to read and nothing to undo either way.
         Assert.False(TrayMenu.SigningRevertHasWork(
-            false, SystemConfigChecker.HvciState.NotConfigured, true));
+            false, SystemConfigChecker.HvciState.NotConfigured, on));
         Assert.False(TrayMenu.SigningRevertHasWork(
-            null, SystemConfigChecker.HvciState.NotConfigured, false));
+            null, SystemConfigChecker.HvciState.NotConfigured, null));
 
         // Nothing read at all is no evidence, not an invitation to reboot.
-        Assert.False(TrayMenu.SigningRevertHasWork(null, null, true));
-        // An unreadable HVCI is not a measured Off, flag or no flag.
+        Assert.False(TrayMenu.SigningRevertHasWork(null, null, on));
+        // An unreadable HVCI is not a measured Off, record or no record.
         Assert.False(TrayMenu.SigningRevertHasWork(
-            false, SystemConfigChecker.HvciState.Unreadable, true));
+            false, SystemConfigChecker.HvciState.Unreadable, on));
+
+        // And the record this app could not read when it wrote Enabled=0: the
+        // PC really was changed by us, but there is nothing to put the value
+        // back TO, so the row - which promises to put this PC back - stays off.
+        // Test signing is still its own reason for the row.
+        Assert.False(TrayMenu.SigningRevertHasWork(
+            false, SystemConfigChecker.HvciState.Off, SystemConfigChecker.HvciState.Unreadable));
+        Assert.True(TrayMenu.SigningRevertHasWork(
+            true, SystemConfigChecker.HvciState.Off, SystemConfigChecker.HvciState.Unreadable));
+    }
+
+    // The record is written before the run, because every runnable plan ends in
+    // a restart this process does not survive - so what happens to it when the
+    // run turns out to change nothing is a rule of its own.
+    [Fact]
+    public void TheHvciRecordSurvivesEverythingButARunThatChangedNothing()
+    {
+        var on = SystemConfigChecker.HvciState.On;
+        var unreadable = SystemConfigChecker.HvciState.Unreadable;
+
+        // UAC declined: not one step ran. A record left behind would put an
+        // Undo row on a PC this app never touched, and that row would later
+        // write Enabled=1 over the owner's own decision to turn Memory
+        // integrity off.
+        Assert.Null(TrayMenu.HvciRecordAfterFix(null, on, InstallOutcome.Cancelled));
+        Assert.Null(TrayMenu.HvciRecordAfterFix(null, unreadable, InstallOutcome.Cancelled));
+        // A plan RunAsync refused is the same: nothing started.
+        Assert.Null(TrayMenu.HvciRecordAfterFix(null, on, InstallOutcome.Unavailable));
+
+        // A failed run is the half-applied PC - HVCI written off, bcdedit
+        // refused - which is the one PC that most needs the undo.
+        Assert.Equal(on, TrayMenu.HvciRecordAfterFix(null, on, InstallOutcome.Failed));
+        Assert.Equal(on, TrayMenu.HvciRecordAfterFix(null, on, InstallOutcome.Confirmed));
+        Assert.Equal(
+            unreadable, TrayMenu.HvciRecordAfterFix(null, unreadable, InstallOutcome.Failed));
+
+        // A run that recorded nothing never touches what was already there,
+        // whatever it ended as: a second pass must not erase what the first
+        // pass measured.
+        foreach (var outcome in Enum.GetValues<InstallOutcome>())
+        {
+            Assert.Equal(on, TrayMenu.HvciRecordAfterFix(on, null, outcome));
+            Assert.Null(TrayMenu.HvciRecordAfterFix(null, null, outcome));
+        }
+    }
+
+    // And the undo's side of it. The record used to be cleared BEFORE the undo
+    // ran, so a user who declined the administrator prompt was told "this PC is
+    // exactly as it was" by one dialog while the Undo row - the only thing that
+    // could still put Memory integrity back - disappeared from the menu for
+    // good, and the failure text pointed at the row that had just vanished.
+    [Fact]
+    public void OnlyAnUndoThatRanForgetsWhatThereWasToPutBack()
+    {
+        var on = SystemConfigChecker.HvciState.On;
+
+        Assert.Null(TrayMenu.HvciRecordAfterRevert(on, InstallOutcome.Confirmed));
+        Assert.Equal(on, TrayMenu.HvciRecordAfterRevert(on, InstallOutcome.Cancelled));
+        Assert.Equal(on, TrayMenu.HvciRecordAfterRevert(on, InstallOutcome.Failed));
+        Assert.Equal(on, TrayMenu.HvciRecordAfterRevert(on, InstallOutcome.Unavailable));
+
+        // The half-applied PC after a declined undo: the record is still there,
+        // so the row is still there.
+        Assert.True(TrayMenu.SigningRevertHasWork(
+            false,
+            SystemConfigChecker.HvciState.Off,
+            TrayMenu.HvciRecordAfterRevert(on, InstallOutcome.Cancelled)));
+    }
+
+    // The one-shot self-start exists for the one restart that lands with the
+    // fix unfinished. Every other plan's restart completes the sequence.
+    [Fact]
+    public void OnlyTheFirmwareTripStartsTheTrayAgainByItself()
+    {
+        Assert.True(TrayMenu.SelfStartAfterReboot(
+            SigningFix.BuildPlan(true, true, false, resuming: false)));
+
+        Assert.False(TrayMenu.SelfStartAfterReboot(
+            SigningFix.BuildPlan(false, true, false, resuming: false)));
+        Assert.False(TrayMenu.SelfStartAfterReboot(
+            SigningFix.BuildPlan(false, false, true, resuming: false)));
+        Assert.False(TrayMenu.SelfStartAfterReboot(
+            SigningFix.BuildPlan(true, true, false, resuming: true)));
+        Assert.False(TrayMenu.SelfStartAfterReboot(SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: false, priorHvci: SystemConfigChecker.HvciState.On)));
     }
 
     [Fact]

@@ -251,6 +251,42 @@ public class SystemConfigSigningHonestyTests
             SystemConfigChecker.AsFactReading(SystemConfigChecker.HvciState.NotConfigured));
     }
 
+    // The planner's question is "is Memory integrity going to block a
+    // self-signed driver", and a PC with no scenario key at all - the ordinary
+    // OEM state - is not blocking anything. It used to be handed null here, on
+    // the theory that writing Enabled=0 over Enabled=0 is a no-op: true of a PC
+    // that HAS a 0, false of the PC that has no value at all, where the fix's
+    // New-Item -Force plus Set-ItemProperty CREATED a Memory-integrity opt-out
+    // that nothing in this app ever removes again. So the step is simply not
+    // planned there, and an unreadable probe stays the one unknown that acts.
+    [Fact]
+    public void AnUnconfiguredScenarioKey_IsNotSomethingTheFixWritesTo()
+    {
+        Assert.False(SystemConfigChecker.AsPlanReading(
+            SystemConfigChecker.HvciState.NotConfigured));
+        Assert.False(SystemConfigChecker.AsPlanReading(SystemConfigChecker.HvciState.Off));
+        Assert.True(SystemConfigChecker.AsPlanReading(SystemConfigChecker.HvciState.On));
+        Assert.Null(SystemConfigChecker.AsPlanReading(SystemConfigChecker.HvciState.Unreadable));
+
+        // And the plan that comes out of it: no Memory integrity step at all on
+        // the OEM PC, while the PC that could not be read still gets one.
+        var oem = SigningFix.BuildPlan(
+            secureBootOn: false,
+            hvciOn: SystemConfigChecker.AsPlanReading(SystemConfigChecker.HvciState.NotConfigured),
+            testSigningOn: false,
+            resuming: false);
+        Assert.DoesNotContain(SigningStep.DisableHvci, oem.Steps);
+        Assert.DoesNotContain("HypervisorEnforcedCodeIntegrity", oem.Prompt,
+            StringComparison.Ordinal);
+
+        var unreadable = SigningFix.BuildPlan(
+            secureBootOn: false,
+            hvciOn: SystemConfigChecker.AsPlanReading(SystemConfigChecker.HvciState.Unreadable),
+            testSigningOn: false,
+            resuming: false);
+        Assert.Contains(SigningStep.DisableHvci, unreadable.Steps);
+    }
+
     [Fact]
     public void AnEnabledValueOfAnUnexpectedType_IsUnknownAndNeverAnAllClear()
     {

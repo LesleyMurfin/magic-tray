@@ -111,7 +111,7 @@ Where the percent shows up, and what to do when it doesn't: [See my battery](htt
 - A persistent 0 to 1 percent warning, so you can swap the AA batteries or plug the cable in
 - Start with Windows
 - Help with mouse scrolling, after you pick it and confirm
-- **Fix driver signing**: one confirmation, then the app suspends BitLocker for one reboot, turns Memory integrity off, turns Test Mode on and reboots. Secure Boot is firmware, so it reboots you into UEFI setup for that one step and offers to finish afterwards. The revert is offered whenever there is anything to undo, and it suspends BitLocker for its own reboot the same way
+- **Fix driver signing**: one confirmation, then the app suspends BitLocker for one reboot, turns Memory integrity off, turns Test Mode on and reboots. Secure Boot is firmware, so it reboots you into UEFI setup for that one step and offers to finish afterwards — for that one trip it adds a one-time Windows startup entry (RunOnce) so it can come back and ask, and Windows deletes that entry as it runs it. The revert is offered whenever there is anything to undo, and it suspends BitLocker for its own reboot the same way
 - The one-time keyboard battery unlock, after you confirm
 - A menu item that opens Windows Bluetooth settings
 - Optional Logitech rows, off by default

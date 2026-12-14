@@ -100,9 +100,41 @@ internal static class SigningFix
     // Status tokens the generated script writes, and the only ones the poller
     // below accepts. Same sidecar shape as DeviceRepair.LaunchElevated,
     // because ExitCode is unavailable once UseShellExecute is true.
+    //
+    // Four of them, and the fourth is the one that keeps this honest. The
+    // restart is the last thing the script does and it can be REFUSED -
+    // shutdown /r /fw on firmware with no boot-to-firmware support, shutdown /r
+    // under a policy that blocks it - so a token written before the request
+    // cannot mean the request succeeded. 'rebooting' says only "the request is
+    // about to be made"; 'ok' is written after shutdown.exe returned 0, and a
+    // non-zero shutdown overwrites 'rebooting' with 'failed' through Fail.
     const string TokenRunning = "running";
+    const string TokenRebooting = "rebooting";
     const string TokenOk = "ok";
     const string TokenFailed = "failed";
+
+    // How long the poller gives a script that has reached 'rebooting' to either
+    // exit, write 'ok' or write 'failed'. shutdown.exe returns immediately in
+    // every one of those cases - a refusal is an exit code, not a wait - so
+    // three seconds is a ceiling on the refusal, not on the restart itself.
+    internal static readonly TimeSpan RebootGrace = TimeSpan.FromSeconds(3);
+
+    // The two rules the poller is made of, out here where they can be read and
+    // pinned without a PC that reboots.
+    //
+    // A restart was accepted when shutdown.exe returned 0 ('ok'), or when the
+    // script reached the request and the wait below is over without a refusal
+    // ('rebooting'). Everything else - 'failed', 'running', a sidecar that was
+    // never written - is a run that did not get there, whatever else it did.
+    internal static bool RestartAccepted(string token) => token is TokenOk or TokenRebooting;
+
+    // And the wait: stop once the elevated process is gone - Windows tears it
+    // down as the machine goes - or once the grace has passed with no refusal.
+    // Breaking out the instant 'rebooting' appeared is the defect this
+    // replaces: the token is written BEFORE shutdown.exe, so it says only that
+    // the request is about to be made.
+    internal static bool RebootSettled(bool exited, TimeSpan sinceRebooting) =>
+        exited || sinceRebooting >= RebootGrace;
 
     // The elevated pass does registry writes, a bcdedit write and a shutdown
     // request. Two minutes is the same ceiling DeviceRepair.ElevatedCeiling
@@ -135,10 +167,19 @@ internal static class SigningFix
     //                               reading is the ordinary case on an
     //                               unelevated tray, and bcdedit reports the
     //                               refusal in its own words if it is wrong.
-    //   hvciOn != false             DisableHvci is included. Unknown writes
-    //                               Enabled=0 anyway: writing 0 over 0 is a
-    //                               no-op, and skipping it on a PC that could
-    //                               not be read would leave the fix incomplete.
+    //   hvciOn != false             DisableHvci is included. false is both a
+    //                               measured Off and a PC that never configured
+    //                               HVCI at all (SystemConfigChecker.
+    //                               AsPlanReading), and neither needs the
+    //                               write: on the unconfigured PC there is no
+    //                               value to write over, so the write would
+    //                               CREATE a policy opt-out nothing removes.
+    //                               null is the one unreadable case left, and
+    //                               it acts: skipping the step on a PC that
+    //                               could not be read would leave the fix
+    //                               incomplete, and TrayApp records the
+    //                               unreadable reading so the undo never
+    //                               pretends to know what it put back.
     //   testSigningOn != true       EnableTestSigning is included. bcdedit
     //                               setting a flag that is already set is a
     //                               no-op, so an unreadable reading acts.
@@ -245,18 +286,29 @@ internal static class SigningFix
     // which is what this plan used to do - re-seals against measurements the
     // next boot no longer matches, which is the lockout it claimed to prevent.
     //
-    // fixTurnedHvciOff is the one thing the readings cannot say: whether THIS
-    // app is why Memory integrity is off. An undo may only put back what the
-    // fix took away, so Enabled=1 is written only when the fix recorded that it
-    // wrote Enabled=0. Without that record, a PC that never configured Memory
-    // integrity at all - no scenario key, which is the ordinary OEM state - or
-    // one whose owner turned it off herself would be "restored" into a state it
-    // was never in, because the script's New-Item creates the key it writes to.
+    // priorHvci is the one thing the readings cannot say: what Memory integrity
+    // was set to BEFORE this app turned it off, and whether this app is why it
+    // is off at all. An undo may only put back what the fix took away, so
+    // Enabled=1 is written only where the record says the fix found it On.
+    // Without that record, a PC that never configured Memory integrity at all -
+    // no scenario key, which is the ordinary OEM state - or one whose owner
+    // turned it off herself would be "restored" into a state it was never in,
+    // because the script's New-Item creates the key it writes to.
+    //
+    // The record is the reading itself and not a bool, because the fix also
+    // runs on a PC whose Memory integrity could not be read (HvciState.
+    // Unreadable): that PC gets Enabled=0 written over a value nobody measured,
+    // and writing Enabled=1 back would be a guess dressed as a restore. So
+    // Unreadable plans no EnableHvci step and the prompt says why, which is the
+    // only honest answer available to it.
+    //
+    // null means this app has no record: it has not turned Memory integrity off
+    // here, or the run that was going to was cancelled before anything ran.
     internal static SigningFixPlan BuildRevertPlan(
-        bool? testSigningOn, bool? hvciOn, bool fixTurnedHvciOff)
+        bool? testSigningOn, bool? hvciOn, SystemConfigChecker.HvciState? priorHvci)
     {
         bool needTestSigning = testSigningOn != false;
-        bool needHvci = fixTurnedHvciOff && hvciOn != true;
+        bool needHvci = priorHvci == SystemConfigChecker.HvciState.On && hvciOn != true;
 
         if (!needTestSigning && !needHvci)
         {
@@ -276,7 +328,8 @@ internal static class SigningFix
         if (needHvci)
             steps.Add(SigningStep.EnableHvci);
         steps.Add(SigningStep.Reboot);
-        return new SigningFixPlan(SigningFixState.Ready, steps, RevertPrompt(steps), null);
+        return new SigningFixPlan(
+            SigningFixState.Ready, steps, RevertPrompt(steps, priorHvci), null);
     }
 
     // ---- the one confirmation --------------------------------------------
@@ -390,6 +443,25 @@ internal static class SigningFix
         return 0;
     }
 
+    // The firmware pass ends in a restart this process does not survive, and
+    // the step after it - the one question that finishes the job - can only be
+    // asked by a tray that is running when Windows comes back. On a default
+    // install nothing starts it: "Start with Windows" is off unless the user
+    // ticked it. So the fix registers itself to start ONCE after that restart
+    // (HKCU RunOnce, which Windows deletes as it runs it), and this line is
+    // that change named in the one dialog that has to enumerate every change.
+    //
+    // It is a line in WHAT THIS CHANGES rather than a numbered step because the
+    // numbered list is what happens on THIS pass, before the restart, and this
+    // entry is spent on the next boot. Both halves are promises the code keeps:
+    // TrayApp registers it only for a NeedsFirmware plan and removes it the
+    // moment the pending fix ends by any route (SigningResumeStartup).
+    internal const string SelfStartLine =
+        "- Magic Tray adds a one-time Windows startup entry so it can start itself once when "
+        + "Windows comes back and ask you the one question above. Windows deletes that entry as "
+        + "it runs it, it does not change your \"Start with Windows\" setting, and nothing it "
+        + "starts gets administrator without asking you again.";
+
     // The suspend is in every plan that rewrites boot configuration, and the
     // script skips it on a drive that is not protected, so one sentence serves
     // both PCs: it promises the recovery key is not needed, and says plainly
@@ -434,6 +506,7 @@ internal static class SigningFix
         {
             sb.Append("- Secure Boot stays off until you turn it back on, which lowers this PC's "
                 + "boot security.\n");
+            sb.Append(SelfStartLine).Append('\n');
         }
         if (testMode)
         {
@@ -534,12 +607,29 @@ internal static class SigningFix
         ]);
     }
 
-    static string RevertPrompt(IReadOnlyList<SigningStep> steps)
+    // The undo's answer on a PC whose Memory integrity could not be read before
+    // the fix wrote Enabled=0 over it. The fix runs on that PC deliberately -
+    // an unreadable reading is not a reason to leave the scroll wheel dead -
+    // but it means nobody measured what was there, so the undo has nothing to
+    // restore TO. Writing Enabled=1 would be a guess reported as a restore, so
+    // the undo leaves the value alone and says so, in the confirmation and in
+    // the report afterwards (ConfigFactView.SigningFixRevertDoneText).
+    internal const string UnknownPriorHvci =
+        "Magic Tray could not read what Memory integrity was set to before the fix turned it "
+        + "off, so it does not guess: Memory integrity is left off. You can turn it back on in "
+        + "Windows Security -> Device security -> Core isolation.";
+
+    static string RevertPrompt(
+        IReadOnlyList<SigningStep> steps, SystemConfigChecker.HvciState? priorHvci)
     {
         return Block(
         [
             "This puts this PC back the way it was, before the driver signing fix.",
             "WHAT HAPPENS NOW\n" + NumberedSteps(steps),
+            priorHvci == SystemConfigChecker.HvciState.Unreadable
+                && !HasStep(steps, SigningStep.EnableHvci)
+                    ? UnknownPriorHvci
+                    : string.Empty,
             "WHAT YOU NEED TO DO\n"
             + "- Save your work and close anything you care about.\n"
             + "- Click OK below.\n"
@@ -620,11 +710,17 @@ internal static class SigningFix
     // nothing between them can stop to ask a question.
     //
     // Failure policy, step by step:
-    //   BitLocker  hard, on a protected drive. Suspending is what stops the
+    //   BitLocker  hard, on a protected drive AND on a drive whose protection
+    //              could not be read at all. Suspending is what stops the
     //              restart below asking for the 48-digit recovery key, so a
     //              protected drive that will not suspend stops the run BEFORE
-    //              anything is written. A drive that is not protected has
-    //              nothing to suspend and is not a fault.
+    //              anything is written - and so does a drive that will not say
+    //              whether it is protected, because an unreadable probe on a
+    //              protected drive is indistinguishable from an unprotected
+    //              one, and guessing "unprotected" is the recovery prompt the
+    //              consent text promises cannot happen. A drive that answers
+    //              and is not protected has nothing to suspend and is not a
+    //              fault.
     //
     //              Note what this deliberately does NOT use: the BitLocker
     //              PowerShell module. Windows Home does not ship it, but Home
@@ -642,9 +738,12 @@ internal static class SigningFix
     //              is exactly this exit code plus exactly that sentence, and
     //              paraphrasing it would hide the one message that explains the
     //              whole situation.
-    //   shutdown   last, always. The status file is written BEFORE the shutdown
-    //              request, because Windows can tear this process down the
-    //              moment the request is accepted.
+    //   shutdown   last, always, and reported in two writes: 'rebooting' before
+    //              the request, because Windows can tear this process down the
+    //              moment it is accepted, and 'ok' after it returned 0. A
+    //              refused request goes through Fail like any other step, so
+    //              'rebooting' is replaced by 'failed' and the tray never
+    //              reports a restart that was refused.
     //
     // Every hard stop goes through Fail, which appends what this run had
     // ALREADY changed before it stopped. A sequence that suspended BitLocker
@@ -669,9 +768,7 @@ internal static class SigningFix
         sb.Append(
             """
             $ErrorActionPreference = 'Continue'
-            $procId = '__PROCID__'
-            $nonce = '__NONCE__'
-            $statusFile = Join-Path $env:TEMP ('mm-signing-' + $procId + '-' + $nonce + '.status')
+            $statusFile = '__STATUSFILE__'
             $hvciKey = '__HVCIKEY__'
             $sysDrive = $env:SystemDrive
             $done = @()
@@ -730,11 +827,26 @@ internal static class SigningFix
             sb.Append('\n').Append(ScriptFor(step));
         }
 
+        // The status file is SUBSTITUTED, never recomputed. The script used to
+        // derive it from $env:TEMP while this process polled Path.GetTempPath()
+        // - the same path only while both sides run as the same user, which is
+        // exactly what "run as a different administrator" on a standard-user PC
+        // breaks: the script then reports into one profile's Temp and the tray
+        // waits on another's, so every run ends as "did not report a result"
+        // and bcdedit's own words are lost. One literal path, written by the
+        // side that polls it, cannot drift.
+        //
+        // Single-quoted in the script, so the one character that could end the
+        // string early is doubled - a user profile with an apostrophe in its
+        // name is an ordinary Windows account, not an attack.
         var script = sb.ToString()
-            .Replace("__PROCID__", ProcIdSegment(), StringComparison.Ordinal)
-            .Replace("__NONCE__", ValidateNonce(nonce), StringComparison.Ordinal)
+            .Replace(
+                "__STATUSFILE__",
+                StatusSidecarPath(nonce).Replace("'", "''", StringComparison.Ordinal),
+                StringComparison.Ordinal)
             .Replace("__HVCIKEY__", HvciKeyPath, StringComparison.Ordinal)
             .Replace("__RUNNING__", TokenRunning, StringComparison.Ordinal)
+            .Replace("__REBOOTING__", TokenRebooting, StringComparison.Ordinal)
             .Replace("__OK__", TokenOk, StringComparison.Ordinal)
             .Replace("__FAILED__", TokenFailed, StringComparison.Ordinal);
 
@@ -768,6 +880,11 @@ internal static class SigningFix
                 }
             } catch {
                 Write-Host ('SIGNING_FIX_BITLOCKER unreadable err="' + $_.Exception.Message + '"')
+                Fail ('Magic Tray could not determine whether BitLocker is protecting this ' +
+                    'drive, so nothing was changed. Changing boot settings on a protected ' +
+                    'drive without suspending protection first is what makes Windows ask for ' +
+                    'the 48-digit recovery key after the restart, and this PC would not say ' +
+                    'whether it is protected. Windows reported: ' + $_.Exception.Message)
             }
             Write-Host "SIGNING_FIX_BITLOCKER protected=$protected"
             if ($protected) {
@@ -856,10 +973,18 @@ internal static class SigningFix
 
             """,
 
+        // Two writes around the one request, and the pair is the whole point:
+        // 'rebooting' goes down BEFORE shutdown.exe because Windows can tear
+        // this process down the moment the request is accepted, and 'ok' goes
+        // down after it returned 0 because a request can also be REFUSED -
+        // /fw on firmware with no boot-to-firmware-UI support, /r under a
+        // policy that blocks shutdowns - and a token written before the call
+        // cannot tell those apart. A refusal reaches Fail, which overwrites
+        // 'rebooting' with 'failed'.
         SigningStep.RebootToFirmware =>
             """
             Write-Host 'SIGNING_FIX_STEP reboot-to-firmware'
-            Write-Status '__OK__' 'Restarting into the firmware setup screen.'
+            Write-Status '__REBOOTING__' 'Restarting into the firmware setup screen.'
             $shutOut = (& shutdown.exe /r /fw /t 0 2>&1 | Out-String).Trim()
             $shutExit = $LASTEXITCODE
             Write-Host "SIGNING_FIX_SHUTDOWN fw=1 exit=$shutExit"
@@ -867,6 +992,7 @@ internal static class SigningFix
             if ($shutExit -ne 0) {
                 Fail ("shutdown /r /fw failed (exit $shutExit): " + $shutOut)
             }
+            Write-Status '__OK__' 'Restarting into the firmware setup screen.'
             exit 0
 
             """,
@@ -874,7 +1000,7 @@ internal static class SigningFix
         SigningStep.Reboot =>
             """
             Write-Host 'SIGNING_FIX_STEP reboot'
-            Write-Status '__OK__' 'Restarting.'
+            Write-Status '__REBOOTING__' 'Restarting.'
             $shutOut = (& shutdown.exe /r /t 0 2>&1 | Out-String).Trim()
             $shutExit = $LASTEXITCODE
             Write-Host "SIGNING_FIX_SHUTDOWN fw=0 exit=$shutExit"
@@ -882,6 +1008,7 @@ internal static class SigningFix
             if ($shutExit -ne 0) {
                 Fail ("shutdown /r failed (exit $shutExit): " + $shutOut)
             }
+            Write-Status '__OK__' 'Restarting.'
             exit 0
 
             """,
@@ -946,7 +1073,11 @@ internal static class SigningFix
             return InstallOutcome.Cancelled;
         }
 
-        if (!run.Started || run.Token != TokenOk)
+        // Two success tokens, and both are measured. 'ok' is shutdown.exe
+        // returning 0. 'rebooting' only reaches here once the poller has
+        // waited for the script to exit or for the refusal window to pass
+        // (LaunchElevated), and a refusal would have replaced it with 'failed'.
+        if (!run.Started || !RestartAccepted(run.Token))
         {
             // Everything else is a failure the user needs the words for: the
             // script never started, a step refused, or the sidecar never
@@ -956,6 +1087,23 @@ internal static class SigningFix
                 : (run.Started
                     ? "The elevated step did not report a result. Nothing may have been changed."
                     : "Windows did not start the elevated step, so nothing was changed.");
+
+            // The one thing a stopped script cannot tell us is whether it got
+            // as far as the suspend, and that is the state a user must not be
+            // left in unknowingly: -rebootcount 1 only clears on a real
+            // restart, so a run that died after the suspend and before the
+            // restart leaves this drive unprotected until some later reboot.
+            // The script's own 'failed' detail already says what it did with
+            // the suspend, so this is only added where the script never got to
+            // speak: killed, window closed, or the ceiling reached.
+            if (run.Started && run.Token != TokenFailed
+                && HasStep(plan.Steps, SigningStep.SuspendBitLocker))
+            {
+                LastFailureReason +=
+                    "\r\n\r\nBitLocker protection may still be suspended. Restart this PC, or "
+                    + "run manage-bde -protectors -enable %SystemDrive% in an administrator "
+                    + "Command Prompt.";
+            }
             Logger.Log(
                 $"SIGNING_FIX_RESULT outcome=Failed started={run.Started.ToString().ToLowerInvariant()} "
                 + $"token={(run.Token.Length == 0 ? "none" : run.Token)} detail=\"{LastFailureReason}\"");
@@ -988,7 +1136,13 @@ internal static class SigningFix
             Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\"",
             UseShellExecute = true,
             Verb = "runas",
-            WindowStyle = ProcessWindowStyle.Normal,
+            // Hidden, because a visible console window is a close box, and
+            // closing it is a user action that kills the script mid-sequence -
+            // most damagingly right after the BitLocker suspend, where the tray
+            // can only report that it does not know what landed. Nothing in
+            // this window is for the user: every word the script has to say
+            // reaches her through the status sidecar.
+            WindowStyle = ProcessWindowStyle.Hidden,
             WorkingDirectory = Path.GetTempPath(),
         };
         Process? p;
@@ -1002,24 +1156,52 @@ internal static class SigningFix
         var detail = "";
         using (p)
         {
+            void ReadStatus()
+            {
+                if (!File.Exists(statusPath))
+                    return;
+                try
+                {
+                    var text = File.ReadAllText(statusPath);
+                    var split = text.IndexOf('\n');
+                    token = (split < 0 ? text : text[..split]).Trim();
+                    detail = split < 0 ? "" : text[(split + 1)..].Trim();
+                }
+                catch { token = ""; detail = ""; }
+            }
+
+            bool HasExited()
+            {
+                try { return p.HasExited; }
+                catch { return false; /* UseShellExecute */ }
+            }
+
             var started = DateTime.UtcNow;
             var until = started + RunTimeout;
+            DateTime? rebootingSince = null;
             while (DateTime.UtcNow < until)
             {
-                if (File.Exists(statusPath))
+                ReadStatus();
+                if (token is TokenOk or TokenFailed)
+                    break;
+                if (token == TokenRebooting)
                 {
-                    try
+                    // The script has asked, or is about to ask, for the
+                    // restart. Breaking out here is what used to report a
+                    // refused shutdown as a successful one, so this waits: a
+                    // refusal is an exit code shutdown.exe returns at once, so
+                    // it arrives as 'failed' within the grace, and a request
+                    // that was accepted ends with the process gone - Windows
+                    // tears it down as the machine goes. Either way the sidecar
+                    // is read once more before the answer is taken.
+                    rebootingSince ??= DateTime.UtcNow;
+                    if (RebootSettled(HasExited(), DateTime.UtcNow - rebootingSince.Value))
                     {
-                        var text = File.ReadAllText(statusPath);
-                        var split = text.IndexOf('\n');
-                        token = (split < 0 ? text : text[..split]).Trim();
-                        detail = split < 0 ? "" : text[(split + 1)..].Trim();
-                    }
-                    catch { token = ""; detail = ""; }
-                    if (token is TokenOk or TokenFailed)
+                        ReadStatus();
                         break;
+                    }
                 }
-                try
+                else if (HasExited() && DateTime.UtcNow - started > TimeSpan.FromSeconds(5))
                 {
                     // Cancelled at the prompt that ShellExecute itself did not
                     // report, or a script that died part-way. The loop has
@@ -1029,20 +1211,18 @@ internal static class SigningFix
                     // hatch that waited for an empty token could never fire at
                     // all and a dead pass would cost the whole RunTimeout
                     // before the user was told anything.
-                    if (p.HasExited && DateTime.UtcNow - started > TimeSpan.FromSeconds(5))
-                        break;
+                    break;
                 }
-                catch { /* UseShellExecute */ }
                 Thread.Sleep(150);
             }
-            // Only a pass that did not report success is killed. 'ok' is
-            // written BEFORE shutdown.exe runs, deliberately, because Windows
-            // can tear the elevated process down the moment the restart is
-            // accepted - so the poller breaks out while the script is still
+            // Only a pass that did not reach the restart is killed. 'rebooting'
+            // is written BEFORE shutdown.exe runs, deliberately, because
+            // Windows can tear the elevated process down the moment the restart
+            // is accepted - so the poller can be here while the script is still
             // asking for it. Killing the tree then, from a tray that is itself
             // elevated, takes shutdown.exe with it and cancels the very reboot
             // this run is about to report as Confirmed.
-            if (token != TokenOk && !p.HasExited)
+            if (!RestartAccepted(token) && !HasExited())
             {
                 try { p.Kill(entireProcessTree: true); } catch { /* ignore */ }
             }

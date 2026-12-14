@@ -71,15 +71,26 @@ public class SigningFixTests
                         yield return SigningFix.BuildPlan(secureBoot, hvci, testSigning, resuming);
     }
 
-    // fixTurnedHvciOff is a reading of this app's own record rather than of the
-    // PC, so it is a plain bool and both values are covered here: the undo puts
-    // Memory integrity back only on the PCs this app turned it off on.
+    // priorHvci is this app's own record of what Memory integrity read before
+    // the fix turned it off, rather than a reading of the PC now, so every
+    // value it can hold is covered here - including no record at all: the undo
+    // puts Memory integrity back only where the record says the fix found it
+    // On, and says so rather than guessing where the fix could not read it.
+    static readonly SystemConfigChecker.HvciState?[] PriorHvciStates =
+    [
+        null,
+        SystemConfigChecker.HvciState.On,
+        SystemConfigChecker.HvciState.Off,
+        SystemConfigChecker.HvciState.NotConfigured,
+        SystemConfigChecker.HvciState.Unreadable,
+    ];
+
     static IEnumerable<SigningFixPlan> RevertPlans()
     {
         foreach (var testSigning in TriStates)
             foreach (var hvci in TriStates)
-                foreach (var turnedOff in new[] { false, true })
-                    yield return SigningFix.BuildRevertPlan(testSigning, hvci, turnedOff);
+                foreach (var prior in PriorHvciStates)
+                    yield return SigningFix.BuildRevertPlan(testSigning, hvci, prior);
     }
 
     static IEnumerable<SigningFixPlan> AllPlans()
@@ -260,7 +271,7 @@ public class SigningFixTests
                      SigningFix.BuildPlan(false, false, true, false),
                      SigningFix.BuildPlan(true, true, false, resuming: true),
                      SigningFix.BuildRevertPlan(
-                         testSigningOn: false, hvciOn: true, fixTurnedHvciOff: true),
+                         testSigningOn: false, hvciOn: true, priorHvci: SystemConfigChecker.HvciState.On),
                  })
         {
             Assert.Empty(plan.Steps);
@@ -420,6 +431,39 @@ public class SigningFixTests
         Assert.Contains("manufacturer", plan.Prompt, StringComparison.Ordinal);
     }
 
+    // The firmware trip ends in a restart this process does not survive, and
+    // the question that finishes the fix can only be asked by a tray that is
+    // running when Windows comes back. On a default install nothing starts one
+    // - Start with Windows is off unless the user ticked it - so the fix
+    // registers a one-shot startup entry, and under the no-silent-change rule
+    // the one dialog has to name it before she agrees to any of it.
+    [Fact]
+    public void TheFirmwarePromptNamesTheOneTimeStartupEntryThatBringsTheTrayBack()
+    {
+        var firmware = SigningFix.BuildPlan(true, true, false, resuming: false);
+
+        Assert.Contains("one-time Windows startup entry", firmware.Prompt,
+            StringComparison.Ordinal);
+        Assert.Contains("start itself once", firmware.Prompt, StringComparison.Ordinal);
+        // Self-deleting, and not the user's own setting - both are promises
+        // SigningResumeStartup keeps, so both are in the words she agrees to.
+        Assert.Contains("Windows deletes that entry as it runs it", firmware.Prompt,
+            StringComparison.Ordinal);
+        Assert.Contains("does not change your \"Start with Windows\" setting", firmware.Prompt,
+            StringComparison.Ordinal);
+
+        // And nowhere else: every other plan's restart finishes the sequence,
+        // so a tray that started itself afterwards would be a startup entry
+        // nobody needed and a change no dialog named.
+        foreach (var plan in AllPlans())
+        {
+            if (plan.Steps.Contains(SigningStep.RebootToFirmware))
+                continue;
+            Assert.DoesNotContain("one-time Windows startup entry", plan.Prompt,
+                StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void TheReadyPromptDoesNotSendAnyoneToFirmware()
     {
@@ -570,7 +614,7 @@ public class SigningFixTests
     public void TheRevertPutsEverythingBackInOneOrderedPass()
     {
         var plan = SigningFix.BuildRevertPlan(
-            testSigningOn: true, hvciOn: false, fixTurnedHvciOff: true);
+            testSigningOn: true, hvciOn: false, priorHvci: SystemConfigChecker.HvciState.On);
 
         Assert.Equal(SigningFixState.Ready, plan.State);
         Assert.Equal(
@@ -601,7 +645,7 @@ public class SigningFixTests
         // because this app's own record says this app is why it is off: that
         // record is evidence a failed reading cannot contradict.
         var plan = SigningFix.BuildRevertPlan(
-            testSigningOn: null, hvciOn: null, fixTurnedHvciOff: true);
+            testSigningOn: null, hvciOn: null, priorHvci: SystemConfigChecker.HvciState.On);
 
         Assert.Equal(
             new[]
@@ -626,7 +670,7 @@ public class SigningFixTests
     public void TheRevertNeverTurnsMemoryIntegrityOnWhenThisAppDidNotTurnItOff(bool? hvciOn)
     {
         var plan = SigningFix.BuildRevertPlan(
-            testSigningOn: true, hvciOn: hvciOn, fixTurnedHvciOff: false);
+            testSigningOn: true, hvciOn: hvciOn, priorHvci: null);
 
         Assert.DoesNotContain(SigningStep.EnableHvci, plan.Steps);
         Assert.Equal(
@@ -641,8 +685,52 @@ public class SigningFixTests
         // With the record, the same reading is restored: that is the PC this
         // app really did change.
         var recorded = SigningFix.BuildRevertPlan(
-            testSigningOn: true, hvciOn: hvciOn, fixTurnedHvciOff: true);
+            testSigningOn: true, hvciOn: hvciOn, priorHvci: SystemConfigChecker.HvciState.On);
         Assert.Contains(SigningStep.EnableHvci, recorded.Steps);
+    }
+
+    // The four readings the fix can have found, and what the undo owes each of
+    // them. The record is the reading itself for exactly this reason: a bool
+    // could only say "we turned it off", and on the PC whose Memory integrity
+    // could not be read that would put Enabled=1 over a value nobody ever
+    // measured and call it a restore.
+    [Fact]
+    public void TheUndoPutsBackWhatWasMeasuredAndNothingElse()
+    {
+        // On: the fix wrote Enabled=0 over a measured On, so Enabled=1 is a
+        // restore and the step is in the plan.
+        var on = SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: false, priorHvci: SystemConfigChecker.HvciState.On);
+        Assert.Contains(SigningStep.EnableHvci, on.Steps);
+        Assert.DoesNotContain(SigningFix.UnknownPriorHvci, on.Prompt, StringComparison.Ordinal);
+
+        // Off: it was already off before the fix ran, so there is nothing of
+        // ours there and nothing to say about it.
+        var off = SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: false, priorHvci: SystemConfigChecker.HvciState.Off);
+        Assert.DoesNotContain(SigningStep.EnableHvci, off.Steps);
+        Assert.DoesNotContain(SigningFix.UnknownPriorHvci, off.Prompt, StringComparison.Ordinal);
+
+        // NotConfigured: the ordinary OEM PC, which the fix no longer writes to
+        // at all (SystemConfigChecker.AsPlanReading), so the undo has nothing
+        // to remove and must not CREATE the value by "restoring" it.
+        var oem = SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: false,
+            priorHvci: SystemConfigChecker.HvciState.NotConfigured);
+        Assert.DoesNotContain(SigningStep.EnableHvci, oem.Steps);
+        Assert.DoesNotContain(SigningFix.UnknownPriorHvci, oem.Prompt, StringComparison.Ordinal);
+
+        // Unreadable: the fix DID write Enabled=0 here, over a value nobody
+        // measured. There is nothing to restore it to, so the undo leaves it
+        // off - and says so, in the confirmation, rather than quietly doing
+        // less than the dialog implies.
+        var unknown = SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: false,
+            priorHvci: SystemConfigChecker.HvciState.Unreadable);
+        Assert.DoesNotContain(SigningStep.EnableHvci, unknown.Steps);
+        Assert.Contains(SigningFix.UnknownPriorHvci, unknown.Prompt, StringComparison.Ordinal);
+        Assert.Contains("could not read", SigningFix.UnknownPriorHvci, StringComparison.Ordinal);
+        Assert.Contains("left off", SigningFix.UnknownPriorHvci, StringComparison.Ordinal);
     }
 
     // Measured ON beats the record: whatever this app wrote, Memory integrity
@@ -651,7 +739,7 @@ public class SigningFixTests
     public void TheRevertLeavesMemoryIntegrityAloneWhenItIsAlreadyOn()
     {
         var plan = SigningFix.BuildRevertPlan(
-            testSigningOn: true, hvciOn: true, fixTurnedHvciOff: true);
+            testSigningOn: true, hvciOn: true, priorHvci: SystemConfigChecker.HvciState.On);
 
         Assert.DoesNotContain(SigningStep.EnableHvci, plan.Steps);
     }
@@ -664,7 +752,7 @@ public class SigningFixTests
         // Unavailable. BuildRevertPlan is not even given the Secure Boot
         // reading, which is how that is guaranteed.
         var plan = SigningFix.BuildRevertPlan(
-            testSigningOn: true, hvciOn: false, fixTurnedHvciOff: true);
+            testSigningOn: true, hvciOn: false, priorHvci: SystemConfigChecker.HvciState.On);
 
         Assert.Equal(SigningFixState.Ready, plan.State);
         Assert.Null(plan.BlockedReason);
@@ -674,7 +762,7 @@ public class SigningFixTests
     public void AlreadyRevertedPcIsNothingToUndo()
     {
         var plan = SigningFix.BuildRevertPlan(
-            testSigningOn: false, hvciOn: true, fixTurnedHvciOff: true);
+            testSigningOn: false, hvciOn: true, priorHvci: SystemConfigChecker.HvciState.On);
 
         Assert.Equal(SigningFixState.NothingToDo, plan.State);
         Assert.Empty(plan.Steps);
@@ -737,6 +825,76 @@ public class SigningFixTests
             $"abort={abort} hvci={hvci} bcdedit={bcdedit}");
     }
 
+    // The suspend's OTHER hard stop, and the one that was missing: a drive
+    // whose protection could not be READ at all. $protected starts false and
+    // the probe's catch only logged, so a WMI or provider failure on a drive
+    // that IS protected fell straight through to the bcdedit write and the
+    // restart - producing exactly the 48-digit recovery prompt the consent
+    // text promises cannot happen. An unreadable probe is not evidence of an
+    // unprotected drive, so the run stops there and says so.
+    [Fact]
+    public void TheScriptGivesUpWhenItCannotReadWhetherBitLockerIsProtectingTheDrive()
+    {
+        var plan = SigningFix.BuildPlan(false, true, false, resuming: false);
+        var script = SigningFix.BuildScript(plan, nonce: 1);
+
+        // The catch around the protection probe, and what it does now.
+        var probe = script.IndexOf("Get-CimInstance", StringComparison.Ordinal);
+        Assert.True(probe >= 0, "the script never reads the protection status");
+        var caught = script.IndexOf("SIGNING_FIX_BITLOCKER unreadable", probe,
+            StringComparison.Ordinal);
+        Assert.True(caught > probe, "the probe has no failure branch");
+
+        // "function Fail(" has no space, so "Fail (" is a call.
+        var abort = script.IndexOf("Fail (", caught, StringComparison.Ordinal);
+        Assert.True(abort > caught, $"the unreadable branch at {caught} does not give up");
+        // In two fragments because the script concatenates its own lines: what
+        // is pinned is the claim, not where PowerShell's + falls.
+        Assert.Contains("could not determine whether BitLocker is protecting this ", script,
+            StringComparison.Ordinal);
+        Assert.Contains("drive, so nothing was changed.", script, StringComparison.Ordinal);
+
+        // And it gives up BEFORE anything is written, which is the whole point:
+        // the suspend itself, every policy write and the restart are all past
+        // this branch.
+        var suspend = script.IndexOf(
+            "manage-bde.exe -protectors -disable", StringComparison.Ordinal);
+        var hvci = script.IndexOf("Set-ItemProperty", StringComparison.Ordinal);
+        var bcdedit = script.IndexOf("bcdedit.exe", StringComparison.Ordinal);
+        var shutdown = script.IndexOf("shutdown.exe", StringComparison.Ordinal);
+        Assert.True(suspend > abort && hvci > abort && bcdedit > abort && shutdown > abort,
+            $"abort={abort} suspend={suspend} hvci={hvci} bcdedit={bcdedit} shutdown={shutdown}");
+    }
+
+    // The poller's half of the same contract. 'rebooting' is written before
+    // shutdown.exe and therefore says only that the request is about to be
+    // made, so it is a success ONLY once the wait is over: the elevated process
+    // gone, or the grace passed with no refusal written over it.
+    [Fact]
+    public void OnlyARestartThatWasNotRefusedCountsAsAccepted()
+    {
+        Assert.True(SigningFix.RestartAccepted("ok"));
+        Assert.True(SigningFix.RestartAccepted("rebooting"));
+        Assert.False(SigningFix.RestartAccepted("failed"));
+        Assert.False(SigningFix.RestartAccepted("running"));
+        Assert.False(SigningFix.RestartAccepted(""));
+
+        // The wait itself. A script that has just written 'rebooting' is not an
+        // answer yet - that is the instant the old poller returned Confirmed
+        // on, while shutdown.exe had not been called at all.
+        Assert.False(SigningFix.RebootSettled(exited: false, TimeSpan.Zero));
+        Assert.False(SigningFix.RebootSettled(exited: false, TimeSpan.FromSeconds(1)));
+
+        // Gone means Windows tore it down as the machine went.
+        Assert.True(SigningFix.RebootSettled(exited: true, TimeSpan.Zero));
+
+        // And a refusal is an exit code shutdown.exe returns at once, so a
+        // bounded grace is enough to let 'failed' land over the top of it.
+        Assert.True(SigningFix.RebootSettled(exited: false, SigningFix.RebootGrace));
+        Assert.True(
+            SigningFix.RebootSettled(exited: false, SigningFix.RebootGrace + TimeSpan.FromSeconds(1)));
+    }
+
     // The same hard stop one step further in. Memory integrity is written
     // before bcdedit, and a PC that cannot turn it off will not load the driver
     // even in Test Mode - so finishing the run would be finishing a fix that
@@ -795,10 +953,10 @@ public class SigningFixTests
         Assert.True(setChanged > bcdedit, "nothing ever records that boot settings changed");
     }
 
-    // Six substitutions carry the whole status protocol - the two file-name
-    // segments, the registry key, and the three tokens the poller matches on -
-    // so a placeholder that survives into the script is a run that can only
-    // ever time out.
+    // Every substitution carries part of the status protocol - the sidecar
+    // path, the registry key, and the four tokens the poller matches on - so a
+    // placeholder that survives into the script is a run that can only ever
+    // time out.
     [Fact]
     public void EveryGeneratedScriptSubstitutesEveryPlaceholder()
     {
@@ -812,14 +970,35 @@ public class SigningFixTests
             Assert.False(left.Success, $"{plan.State}: {left.Value} was never substituted");
 
             // The values that had to land, named rather than counted.
-            Assert.Contains("$nonce = '7'", script, StringComparison.Ordinal);
             Assert.Contains(
                 @"$hvciKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity'",
                 script, StringComparison.Ordinal);
             Assert.Contains("Write-Status 'running' ''", script, StringComparison.Ordinal);
             Assert.Contains("Write-Status 'failed' $detail", script, StringComparison.Ordinal);
+            Assert.Contains("Write-Status 'rebooting'", script, StringComparison.Ordinal);
             Assert.Contains("Write-Status 'ok'", script, StringComparison.Ordinal);
         }
+    }
+
+    // The sidecar is the only channel this run has, and both ends have to name
+    // the same file. The script used to rebuild the path from $env:TEMP while
+    // the tray polled Path.GetTempPath(): the same file only while both sides
+    // run as the same user, and NOT under "run as a different administrator"
+    // on a standard-user PC, where every run then reported "did not report a
+    // result" and bcdedit's own words were lost. So the path the tray polls is
+    // substituted into the script literally, and nothing in the script
+    // recomputes it.
+    [Fact]
+    public void TheScriptReportsIntoTheExactFileTheTrayPolls()
+    {
+        var plan = SigningFix.BuildPlan(false, true, false, resuming: false);
+        var script = SigningFix.BuildScript(plan, nonce: 7);
+
+        Assert.Contains(
+            "$statusFile = '" + SigningFix.StatusSidecarPath(7) + "'",
+            script, StringComparison.Ordinal);
+        Assert.DoesNotContain("$env:TEMP", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("Join-Path", script, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -838,7 +1017,7 @@ public class SigningFixTests
     public void TheRevertScriptSuspendsFirstAndThenPutsTheValuesBack()
     {
         var plan = SigningFix.BuildRevertPlan(
-            testSigningOn: true, hvciOn: false, fixTurnedHvciOff: true);
+            testSigningOn: true, hvciOn: false, priorHvci: SystemConfigChecker.HvciState.On);
         var script = SigningFix.BuildScript(plan, nonce: 1);
 
         var suspend = script.IndexOf("manage-bde.exe -protectors -disable", StringComparison.Ordinal);
@@ -870,13 +1049,28 @@ public class SigningFixTests
             }
             Assert.Equal(1, shutdowns);
 
-            // The status file is written before the restart is requested,
-            // because Windows can tear the elevated process down the moment it
-            // accepts the request.
-            var statusOk = script.IndexOf("Write-Status 'ok'", StringComparison.Ordinal);
+            // The restart is reported in two writes, and the pair is what makes
+            // "Confirmed" mean the restart was accepted. This used to pin
+            // 'ok' BEFORE the shutdown, which is what let a refused restart -
+            // /r /fw on firmware with no boot-to-firmware-UI support, /r under
+            // a policy that blocks shutdowns - be reported as a successful one:
+            // the poller broke out on 'ok' and the tray said the PC was
+            // rebooting while the script was still finding out that it was not.
+            //
+            // So: 'rebooting' before the request, because Windows can tear the
+            // process down the moment it is accepted, and 'ok' only after
+            // shutdown.exe has returned 0. The refusal path is a Fail between
+            // them, which overwrites 'rebooting' with 'failed'.
+            var rebooting = script.IndexOf("Write-Status 'rebooting'", StringComparison.Ordinal);
             var request = script.IndexOf("shutdown.exe", StringComparison.Ordinal);
-            Assert.True(statusOk >= 0 && statusOk < request,
-                $"status={statusOk} shutdown={request}");
+            var guard = script.IndexOf("if ($shutExit -ne 0)", request, StringComparison.Ordinal);
+            var refused = script.IndexOf("Fail (", guard, StringComparison.Ordinal);
+            var statusOk = script.IndexOf("Write-Status 'ok'", StringComparison.Ordinal);
+            Assert.True(rebooting >= 0 && rebooting < request,
+                $"rebooting={rebooting} shutdown={request}");
+            Assert.True(guard > request && refused > guard,
+                $"shutdown={request} guard={guard} refused={refused}");
+            Assert.True(statusOk > refused, $"refused={refused} ok={statusOk}");
         }
     }
 

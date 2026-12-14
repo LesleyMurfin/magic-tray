@@ -458,16 +458,74 @@ internal static class TrayMenu
     // owner turned it off herself, and the far commoner PC that never
     // configured it at all, read the same afterwards, and offering either an
     // undo would promise to "restore" a state the PC was never in - hence the
-    // flag, which is this app's own record and not a reading. The clause
-    // exists for the half-applied PC: the elevated script wrote HVCI
-    // Enabled=0 and bcdedit was then refused, leaving Memory integrity off,
-    // test signing still off and no route back but regedit. The flag is
-    // written when the user accepts the plan, before any of it runs, so that
-    // PC is exactly the one it still catches.
+    // record, which is this app's own and not a reading. The clause exists for
+    // the half-applied PC: the elevated script wrote HVCI Enabled=0 and
+    // bcdedit was then refused, leaving Memory integrity off, test signing
+    // still off and no route back but regedit. The record is written when the
+    // user accepts the plan, before any of it runs, so that PC is exactly the
+    // one it still catches.
+    //
+    // priorHvci is the READING the fix found, so this gate can say what the
+    // undo can actually do: only On is something to put back. Unreadable is a
+    // PC this app did write Enabled=0 on, and the undo would have nothing to
+    // restore it to - a row offering to put back a value nobody measured would
+    // be offering a guess, and the row has to mean what it says.
     internal static bool SigningRevertHasWork(
-        bool? testSigningOn, SystemConfigChecker.HvciState? hvciState, bool fixTurnedHvciOff) =>
+        bool? testSigningOn,
+        SystemConfigChecker.HvciState? hvciState,
+        SystemConfigChecker.HvciState? priorHvci) =>
         testSigningOn == true
-        || (hvciState == SystemConfigChecker.HvciState.Off && fixTurnedHvciOff);
+        || (hvciState == SystemConfigChecker.HvciState.Off
+            && priorHvci == SystemConfigChecker.HvciState.On);
+
+    // What this app's record of the previous Memory integrity reading must be
+    // once a forward run has ended, given what it was before the run and what
+    // this run wrote (null = this run recorded nothing, because the plan does
+    // not touch Memory integrity or a record was already there).
+    //
+    // The record goes down BEFORE the run - every runnable plan ends in a
+    // restart this process does not survive - so a run that turned out to
+    // change nothing has to take its own record back. Cancelled is the UAC
+    // prompt declined and Unavailable is a plan RunAsync refused: in both,
+    // not one step executed, and a record left behind would put an Undo row on
+    // a PC this app never touched. It would also hand that row's plan an
+    // Enabled=1 to write over a Memory integrity setting the user turned off
+    // herself at some later date.
+    //
+    // Failed keeps the record, deliberately: that is the half-applied PC - the
+    // HVCI write landed and bcdedit was refused - and it is the one PC that
+    // most needs the undo.
+    internal static SystemConfigChecker.HvciState? HvciRecordAfterFix(
+        SystemConfigChecker.HvciState? recordBeforeRun,
+        SystemConfigChecker.HvciState? recordedByThisRun,
+        InstallOutcome outcome)
+    {
+        if (recordedByThisRun is null)
+            return recordBeforeRun;
+        return outcome is InstallOutcome.Cancelled or InstallOutcome.Unavailable
+            ? recordBeforeRun
+            : recordedByThisRun;
+    }
+
+    // And once an undo has ended. Only a confirmed undo has put Memory
+    // integrity back, so only a confirmed undo may forget what was there: a
+    // declined UAC prompt or a failed pass leaves the PC exactly as the record
+    // describes it, and clearing it there is what used to make the Undo row
+    // vanish from a half-applied PC while the dialog on screen pointed at it.
+    internal static SystemConfigChecker.HvciState? HvciRecordAfterRevert(
+        SystemConfigChecker.HvciState? recordBeforeRun, InstallOutcome outcome) =>
+        outcome == InstallOutcome.Confirmed ? null : recordBeforeRun;
+
+    // Whether an accepted plan needs the one-shot self-start
+    // (SigningResumeStartup). Exactly the firmware trip: it is the only plan
+    // whose restart lands somewhere this app's work is NOT finished, and the
+    // rest of the fix can only be offered by a tray that is running when
+    // Windows comes back. Every other plan ends in a restart that completes the
+    // sequence, so starting the tray after it would be a startup entry nobody
+    // needs.
+    internal static bool SelfStartAfterReboot(SigningFixPlan plan) =>
+        plan.State == SigningFixState.NeedsFirmware
+        && ConfigFactView.HasStep(plan, SigningStep.RebootToFirmware);
 
     internal static IReadOnlyList<ConfigFact> MergeConfigFacts(
         IEnumerable<IReadOnlyList<ConfigFact>> perDevice)
@@ -3588,7 +3646,7 @@ internal sealed class TrayApp : IDisposable
     // The menu gate, with its reasons where it can be tested: the two cached
     // readings plus this app's own record of what it turned off.
     bool SigningRevertHasWork => TrayMenu.SigningRevertHasWork(
-        _testSigningOn, _hvciState, _config.SigningFixTurnedHvciOff);
+        _testSigningOn, _hvciState, _config.SigningFixPriorHvci);
 
     // The revert, on the menu whenever this PC is in a state the fix produces.
     // The charter requires the way back to be offered wherever the fix is
@@ -3657,14 +3715,20 @@ internal sealed class TrayApp : IDisposable
     // registry reads plus a capped bcdedit, so the caller pays for it on the
     // thread pool, never on the UI thread (the background-read note on
     // SystemConfigChecker.Check).
-    static (bool? SecureBoot, bool? Hvci, bool? TestSigning) ReadSigningState() =>
+    // Memory integrity travels as the reading itself and is narrowed to the
+    // planner's bool only where BuildPlan is called: the record this app keeps
+    // for the undo needs the difference between "no scenario key" and "could
+    // not be read", and a bool throws that away.
+    static (bool? SecureBoot, SystemConfigChecker.HvciState Hvci, bool? TestSigning)
+        ReadSigningState() =>
         (SystemConfigChecker.ReadSecureBootOn(),
-            SystemConfigChecker.AsPlanReading(SystemConfigChecker.ReadHvciConfigured()),
+            SystemConfigChecker.ReadHvciConfigured(),
             SystemConfigChecker.ReadTestSigningOn());
 
     // No evidence is a reading of its own: BuildPlan decides what three nulls
-    // are allowed to offer, not this catch.
-    static async Task<(bool? SecureBoot, bool? Hvci, bool? TestSigning)>
+    // are allowed to offer, not this catch. Unreadable is what a failed read
+    // IS, and it is the honest value to record if the fix goes ahead anyway.
+    static async Task<(bool? SecureBoot, SystemConfigChecker.HvciState Hvci, bool? TestSigning)>
         ReadSigningStateAsync()
     {
         try
@@ -3674,7 +3738,7 @@ internal sealed class TrayApp : IDisposable
         catch (Exception ex)
         {
             Logger.Log($"SIGNING_FIX_READ_FAIL err={ex.Message}");
-            return (null, null, null);
+            return (null, SystemConfigChecker.HvciState.Unreadable, null);
         }
     }
 
@@ -3711,12 +3775,24 @@ internal sealed class TrayApp : IDisposable
     // the file. The log line goes out on every call even where the setter's
     // own no-change exit skips the write, because what a bug report needs is
     // the transition that was reached and why, not whether an ini line moved.
-    void SetPendingSigningFix(bool pending, string why)
+    // selfStart is the one-shot start-after-the-next-boot entry
+    // (SigningResumeStartup), and it rides on the marker rather than on a
+    // writer of its own for the same reason: the two say the same thing - a
+    // fix is waiting on the other side of a restart - and two writers of that
+    // would be one too many. It is wanted only on the firmware trip
+    // (TrayMenu.SelfStartAfterReboot), and every transition that ends a pending
+    // fix - completed, declined, failed, undone - removes it here, so it can
+    // never survive the one boot it was written for.
+    void SetPendingSigningFix(bool pending, string why, bool selfStart = false)
     {
         try
         {
             _config.SetSigningFixPending(pending);
-            Logger.Log($"SIGNING_FIX_MARKER pending={(pending ? "true" : "false")} why={why}");
+            var wantSelfStart = pending && selfStart;
+            var applied = SigningResumeStartup.Apply(wantSelfStart);
+            Logger.Log($"SIGNING_FIX_MARKER pending={(pending ? "true" : "false")} why={why} "
+                + $"selfstart={(wantSelfStart ? "set" : "cleared")} "
+                + $"selfstart_ok={(applied ? "true" : "false")}");
         }
         catch (Exception ex)
         {
@@ -3770,10 +3846,11 @@ internal sealed class TrayApp : IDisposable
     {
         var state = await ReadSigningStateAsync().ConfigureAwait(true);
         var plan = SigningFix.BuildPlan(
-            state.SecureBoot, state.Hvci, state.TestSigning, resuming);
+            state.SecureBoot, SystemConfigChecker.AsPlanReading(state.Hvci), state.TestSigning,
+            resuming);
         Logger.Log($"SIGNING_FIX_PLAN state={plan.State} steps={StepList(plan)} "
             + $"resuming={(resuming ? "true" : "false")} secureboot={Tri(state.SecureBoot)} "
-            + $"hvci={Tri(state.Hvci)} testsigning={Tri(state.TestSigning)}");
+            + $"hvci={state.Hvci} testsigning={Tri(state.TestSigning)}");
 
         if (plan.State == SigningFixState.NothingToDo)
         {
@@ -3849,24 +3926,41 @@ internal sealed class TrayApp : IDisposable
         }
 
         // The marker goes down BEFORE the run, because every runnable plan ends
-        // in a reboot and this process will not be alive to write it afterwards.
-        SetPendingSigningFix(true, "accepted");
+        // in a reboot and this process will not be alive to write it
+        // afterwards. So does the one-shot self-start the firmware trip needs,
+        // which is what the prompt's WHAT THIS CHANGES line just promised.
+        SetPendingSigningFix(true, "accepted", TrayMenu.SelfStartAfterReboot(plan));
 
         // And so does the evidence the undo needs: this accepted plan is about
-        // to turn Memory integrity off on a PC that measured it On, so putting
-        // it back later is a restore. Written here rather than after the run
-        // for the same reason as the marker, and the measured On is what
-        // AsPlanReading renders as true - an unreadable or never-configured
-        // HVCI is null and leaves this alone. Never written false on this path:
-        // a second pass over a PC this app already turned off would otherwise
-        // erase the record of the first. The accepted plan is what the user
-        // consented to, so "will this run turn Memory integrity off" is a
-        // question about its steps and never about the state the planner picked.
-        if (state.Hvci == true && ConfigFactView.HasStep(plan, SigningStep.DisableHvci))
-            _config.SetSigningFixTurnedHvciOff(true);
+        // to write Enabled=0 over whatever Memory integrity reads here, so the
+        // reading it is about to overwrite is recorded first, as a reading -
+        // On, so the undo knows it is restoring, or Unreadable, so the undo
+        // knows it must not guess. Those are the only two states that plan the
+        // step at all (SystemConfigChecker.AsPlanReading).
+        //
+        // An existing record is never overwritten: a second pass over a PC this
+        // app already turned Memory integrity off on would otherwise replace
+        // what the first pass measured with today's Off. The accepted plan is
+        // what the user consented to, so "will this run turn Memory integrity
+        // off" is a question about its steps and never about the state the
+        // planner picked.
+        var recordBeforeRun = _config.SigningFixPriorHvci;
+        SystemConfigChecker.HvciState? recordedByThisRun = null;
+        if (recordBeforeRun is null && ConfigFactView.HasStep(plan, SigningStep.DisableHvci))
+        {
+            recordedByThisRun = state.Hvci;
+            _config.SetSigningFixPriorHvci(recordedByThisRun);
+        }
 
         var outcome = await RunPlanAsync(plan).ConfigureAwait(true);
         Logger.Log($"SIGNING_FIX_RUN state={plan.State} outcome={outcome}");
+
+        // A run that executed nothing takes its own record back, so a user who
+        // declines the administrator prompt is not left with an Undo row for a
+        // change that never happened - one that would write Enabled=1 over her
+        // own later choice to turn Memory integrity off.
+        _config.SetSigningFixPriorHvci(
+            TrayMenu.HvciRecordAfterFix(recordBeforeRun, recordedByThisRun, outcome));
 
         switch (outcome)
         {
@@ -3940,10 +4034,12 @@ internal sealed class TrayApp : IDisposable
     async Task RunSigningRevertAsync()
     {
         var state = await ReadSigningStateAsync().ConfigureAwait(true);
+        var recordBeforeRun = _config.SigningFixPriorHvci;
         var plan = SigningFix.BuildRevertPlan(
-            state.TestSigning, state.Hvci, _config.SigningFixTurnedHvciOff);
+            state.TestSigning, SystemConfigChecker.AsPlanReading(state.Hvci), recordBeforeRun);
         Logger.Log($"SIGNING_REVERT_PLAN state={plan.State} steps={StepList(plan)} "
-            + $"testsigning={Tri(state.TestSigning)} hvci={Tri(state.Hvci)}");
+            + $"testsigning={Tri(state.TestSigning)} hvci={state.Hvci} "
+            + $"prior_hvci={Config.PriorHvciText(recordBeforeRun)}");
 
         if (!ConfigFactView.SigningFixOffersRun(plan))
         {
@@ -3973,23 +4069,36 @@ internal sealed class TrayApp : IDisposable
             return;
         }
 
-        // An undo is not a fix waiting on a reboot: whatever was pending is
-        // being taken back, so the marker must not survive it and ask the user
-        // to finish something she just undid.
-        SetPendingSigningFix(false, "revert");
-        // The record of what this app turned off goes with it: once the undo
-        // has run there is nothing of ours left to put back, and a flag that
-        // outlived it would keep the undo row on a PC with nothing to undo.
-        _config.SetSigningFixTurnedHvciOff(false);
-
         var outcome = await RunPlanAsync(plan).ConfigureAwait(true);
         Logger.Log($"SIGNING_REVERT_RUN outcome={outcome}");
+
+        // Both records are taken back by the undo that RAN, and only by it.
+        // Clearing them before the run - which is what this did - erased the
+        // only evidence the undo row exists on, so a user who declined the
+        // administrator prompt was told "this PC is exactly as it was" by one
+        // dialog while the row that could still put Memory integrity back
+        // disappeared from the menu for good. A cancelled or failed undo leaves
+        // this PC exactly where the record says it is.
+        if (outcome == InstallOutcome.Confirmed)
+        {
+            // An undo is not a fix waiting on a reboot: whatever was pending is
+            // being taken back, so the marker must not survive it and ask the
+            // user to finish something she just undid. It goes with the
+            // one-shot self-start, which has nothing left to resume.
+            SetPendingSigningFix(false, "revert");
+        }
+        _config.SetSigningFixPriorHvci(
+            TrayMenu.HvciRecordAfterRevert(recordBeforeRun, outcome));
 
         switch (outcome)
         {
             case InstallOutcome.Confirmed:
                 System.Windows.Forms.MessageBox.Show(
-                    ConfigFactView.SigningFixRevertDoneText(plan), TrayMenu.ProductName,
+                    ConfigFactView.SigningFixRevertDoneText(
+                        plan,
+                        priorHvciUnreadable:
+                            recordBeforeRun == SystemConfigChecker.HvciState.Unreadable),
+                    TrayMenu.ProductName,
                     System.Windows.Forms.MessageBoxButtons.OK,
                     System.Windows.Forms.MessageBoxIcon.Information);
                 break;

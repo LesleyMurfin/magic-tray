@@ -1094,13 +1094,25 @@ internal static class SystemConfigChecker
     };
 
     // What SigningFix.BuildPlan is owed: "is Memory integrity going to block a
-    // self-signed driver?" Anything short of a measured Off needs the Enabled=0
-    // write, because writing 0 over 0 is a no-op and skipping it on a PC that
-    // could not be read would leave the fix incomplete (SigningFix.cs).
+    // self-signed driver?"
+    //
+    // NotConfigured answers that with false, exactly as AsFactReading does, and
+    // the reason is the same one in both directions: there is no Enabled value
+    // on that PC. The planner used to be handed null here on the theory that
+    // "writing 0 over 0 is a no-op" - which is true of a PC that has a 0 and
+    // false of the ordinary OEM PC that has no scenario key at all, where
+    // New-Item -Force plus Set-ItemProperty CREATE a Memory-integrity opt-out
+    // this app never removes. A PC that was never configured is not blocking
+    // anything, so the step is simply not planned there.
+    //
+    // Unreadable stays null: the probe failed, so nothing was measured, and
+    // skipping the write on a PC that could not be read would leave the fix
+    // incomplete. That PC gets the write and TrayApp records that the previous
+    // value was never read, so the undo can say so instead of guessing.
     internal static bool? AsPlanReading(HvciState state) => state switch
     {
         HvciState.On => true,
-        HvciState.Off => false,
+        HvciState.Off or HvciState.NotConfigured => false,
         _ => null,
     };
 

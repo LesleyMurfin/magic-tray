@@ -424,7 +424,14 @@ internal static class ConfigFactView
     // describe nothing. SuspendBitLocker is shared with the forward legs
     // because the undo rewrites the same boot configuration and needs the same
     // one-restart suspend to avoid the recovery-key prompt.
-    internal static string SigningFixRevertDoneText(SigningFixPlan plan)
+    //
+    // priorHvciUnreadable is the one thing the step list cannot say. The fix
+    // runs on a PC whose Memory integrity could not be read, and writes
+    // Enabled=0 over a value nobody measured; the undo will not guess what to
+    // put back there, so there is no EnableHvci step - and a report that said
+    // nothing about it would leave the user believing everything went back.
+    internal static string SigningFixRevertDoneText(
+        SigningFixPlan plan, bool priorHvciUnreadable)
     {
         var blocks = new List<string>(6)
         {
@@ -442,6 +449,8 @@ internal static class ConfigFactView
 
         if (HasStep(plan, SigningStep.EnableHvci))
             blocks.Add("Memory integrity is back on, which is the state Windows ships with.");
+        else if (priorHvciUnreadable)
+            blocks.Add(SigningFix.UnknownPriorHvci);
 
         if (HasStep(plan, SigningStep.SuspendBitLocker))
         {
@@ -501,6 +510,8 @@ internal static class ConfigFactView
         }
 
         blocks.Add("WHAT HAPPENS WHEN WINDOWS IS BACK\n"
+            + "- Magic Tray starts itself once, through the one-time startup entry the "
+            + "confirmation named. Windows deletes that entry as it runs it.\n"
             + "- Magic Tray asks once whether to finish the rest: Memory integrity off, test "
             + "signing on, one more reboot. That is the only question left.\n"
             + "- Answer Yes and it does the rest on its own.\n"
