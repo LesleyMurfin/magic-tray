@@ -1618,18 +1618,12 @@ internal sealed class TrayApp : IDisposable
 
         menu.Items.Add(new ToolStripSeparator());
 
-        // The menu header shows the INFORMATIONAL version, not AssemblyVersion:
-        // AssemblyVersion is numeric-only (1.1.2.0) and silently drops the
-        // prerelease suffix, so a test build would be indistinguishable from the
-        // release it was cut from. BugReport.AppVersion() is the same string the
-        // log header and every bug report already carry (Logger.LogAppStart's
-        // banner, BugReport.AppVersion), so the menu, the log and an issue all
-        // agree. Everything after '+' is git build metadata (the full commit
-        // sha the SDK appends), which is 40 characters a menu row cannot show
-        // and the reader cannot use. The prerelease suffix before it -
-        // "-test.N" - is the part that distinguishes this build, so only that
-        // is kept.
-        var shownVersion = BugReport.AppVersion().Split('+')[0];
+        // Multiple test builds can share the same version and prerelease suffix.
+        // Keep the first seven characters of the SDK's build metadata so the
+        // tray identifies the build without displaying the full commit hash.
+        var version = BugReport.AppVersion();
+        var metadata = version.IndexOf('+');
+        var shownVersion = metadata < 0 ? version : version[..Math.Min(version.Length, metadata + 8)];
         menu.Items.Add(new ToolStripMenuItem(
             TrayMenu.MenuText($"{TrayMenu.ProductName} {shownVersion}")) { Enabled = false });
 
