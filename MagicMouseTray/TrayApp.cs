@@ -3248,6 +3248,10 @@ internal sealed class TrayApp : IDisposable
     // cause and offer a real fix - asking the user to perform a 20-second
     // gesture test to rediscover a stopped service would be a waste of their
     // time.
+    //
+    // Both filter facts are tri-state, and both are compared against true: a
+    // query that could not be made says nothing about the driver, so it cannot
+    // be the thing that leaves a dead wheel unexplained.
     DeviceSnapshot? ScrollProbeCandidate()
     {
         foreach (var s in _snapshots)
@@ -3256,7 +3260,7 @@ internal sealed class TrayApp : IDisposable
                 continue;
             if (s.BthenumLiveCount <= 0 || string.IsNullOrEmpty(s.BoundFilterName))
                 continue;
-            if (!s.FilterServiceRunning || s.FilterInStack != true)
+            if (s.FilterServiceRunning != true || s.FilterInStack != true)
                 continue;
             return s;
         }
