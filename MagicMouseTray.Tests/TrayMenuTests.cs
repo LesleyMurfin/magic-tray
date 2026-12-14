@@ -692,31 +692,45 @@ public class TrayMenuTests
             "0323", RepairProblem.FilterNotInStack, RepairAction.RestartBtHidParent,
             "Scroll driver is not attached to this mouse", "d", AutoFixable: true);
 
+        // A catalog device with no live BTHENUM instance is never probed, so it
+        // is nothing a rule could have fired on: one of those, from a sweep
+        // that attempted one device, is complete evidence. This test is about
+        // the configuration facts, not about what the sweep managed to read.
+        DeviceSnapshot[] swept =
+        [
+            new("0323", BthenumLiveCount: 0, UsbPhantomCount: 0, Col01Present: false,
+                Col02Present: false, BoundFilterName: null, FilterPackagePresent: false,
+                FilterServiceRunning: false, ConfigEnabled: true, FilterCandidates: [],
+                FilterInStack: null, PointerChildLive: null, MultitouchAdvancing: null,
+                ScrollWatcherHealthy: null, LastBatteryPct: null),
+        ];
+
         // Nothing standing: the healthy answer is still available, and an
         // Advisory must not take it away - "we could not read it" is not a
         // problem the user can be told to fix.
-        Assert.Equal("No problems found", RepairPlanner.MenuLabel([]));
+        Assert.Equal("No problems found", RepairPlanner.MenuLabel([], swept, 1));
         Assert.Equal(
             "No problems found",
-            RepairPlanner.MenuLabel([], ConfigFactView.ProblemTitles([advisory])));
+            RepairPlanner.MenuLabel([], swept, 1, ConfigFactView.ProblemTitles([advisory])));
 
         // One Blocking config fact and no device fault: the row names it, and
         // the name stays behind the section prefix so it cannot be read as a
         // measured fault on the device itself (the PRECEDENCE note in
         // ConfigFactView's file header).
-        var configOnly = RepairPlanner.MenuLabel([], ConfigFactView.ProblemTitles([blocking, advisory]));
+        var configOnly = RepairPlanner.MenuLabel(
+            [], swept, 1, ConfigFactView.ProblemTitles([blocking, advisory]));
         Assert.NotEqual("No problems found", configOnly);
         Assert.StartsWith(ConfigFactView.SectionPrefix + ": ", configOnly, StringComparison.Ordinal);
         Assert.EndsWith(blocking.Title, configOnly, StringComparison.Ordinal);
 
         // A device fault alone still owns the bare fault voice.
-        Assert.Equal(fault.Title, RepairPlanner.MenuLabel([fault]));
+        Assert.Equal(fault.Title, RepairPlanner.MenuLabel([fault], swept, 1));
 
         // Both standing: one count covering both, because two titles do not fit
         // one menu row and dropping either would hide a real problem.
         Assert.Equal(
             "2 problems found",
-            RepairPlanner.MenuLabel([fault], ConfigFactView.ProblemTitles([blocking])));
+            RepairPlanner.MenuLabel([fault], swept, 1, ConfigFactView.ProblemTitles([blocking])));
     }
 
 

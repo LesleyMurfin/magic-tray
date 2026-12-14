@@ -103,4 +103,50 @@ public class AdaptivePollerTests : IDisposable
         cfg.SetDeviceEnabled("030d", true);
         Assert.False(AdaptivePoller.ShouldSkipPid(cfg, "030d"));
     }
+
+    // Start() and RefreshNow() used to call PollLoop directly. A bare call runs the loop body
+    // on the CALLER's thread up to its first await and then resumes it on
+    // SynchronizationContext.Current, and in the tray that caller is the WPF dispatcher
+    // thread: every cycle ran on the user interface thread, including the blocking per-device
+    // read, and Dispose's _pollTask.Wait could only ever run out, because the continuation it
+    // waits for needs the thread it is blocking.
+    //
+    // A context that accepts posts and never runs them is that thread as seen from inside such
+    // a wait. The loop must not hand it anything: inside Task.Run the current context is null,
+    // so nothing is ever posted back to the caller. It must be a SUBCLASS of
+    // SynchronizationContext - Task.Yield() posts only to a derived type, so the base class
+    // would silently behave like no context at all and prove nothing.
+    [Fact]
+    public void Start_UnderACapturingSynchronizationContext_PostsNothingBackToTheCaller()
+    {
+        var prior = SynchronizationContext.Current;
+        var blocked = new BlockedSynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(blocked);
+        try
+        {
+            var poller = new AdaptivePoller(Config.Load(_path));
+            poller.Start();
+            poller.RefreshNow();
+            poller.Dispose();
+
+            Assert.Equal(0, blocked.Posts);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(prior);
+        }
+    }
+
+    sealed class BlockedSynchronizationContext : SynchronizationContext
+    {
+        int _posts;
+
+        internal int Posts => Volatile.Read(ref _posts);
+
+        public override void Post(SendOrPostCallback d, object? state) =>
+            Interlocked.Increment(ref _posts);
+
+        public override void Send(SendOrPostCallback d, object? state) =>
+            Interlocked.Increment(ref _posts);
+    }
 }

@@ -23,7 +23,7 @@ This document is about what is wrong **right now** and how it gets fixed. For wh
 
 No PowerShell. The app does the diagnosis, explains the cause, and only then acts.
 
-1. Open the tray menu. When something is wrong, the **top row is the problem row** (for example "Scroll wheel is dead - the scroll driver stopped"). When nothing is wrong the row reads **No problems found**.
+1. Open the tray menu. When something is wrong, the **top row is the problem row** (for example "Scroll wheel is dead - the scroll driver stopped"). When nothing is wrong the row reads **No problems found**. That all-clear is **earned**, not a default: where a signal one of those checks could have fired on was never resolved - a bound filter whose `DEVPKEY_Device_Stack` read failed, a live device whose pointer probe could not answer, a connected keyboard whose battery the poller has not read yet, a device whose whole read threw, or a menu opened before any sweep has run at all - the row reads **No problems found - some checks could not run** instead, because silence from a check that never ran is not health. Only the all-clear is softened that way; once there is a real finding the row speaks in the plain fault voice above.
 2. Nothing at the top and you still suspect trouble? **Diagnostics -> Check for problems now** re-reads the live stack on demand.
 3. Click the problem row. A **guided dialog** states, before anything runs: which device (PID), what the app found, what caused it, and exactly what the fix will do.
 4. If the problem is auto-fixable, the dialog's action button runs the fix (one UAC prompt, because restarting a device node is an elevated operation). Otherwise the dialog lists the manual steps and opens the right Windows page for you.

@@ -88,7 +88,18 @@ internal sealed class AdaptivePoller : IDisposable
 
 
 
-    internal void Start() => _pollTask = PollLoop(_cts.Token);
+    // Task.Run, not a bare call. A bare call runs PollLoop on the CALLER's thread up to its
+    // first await, and an await resumes on SynchronizationContext.Current when one exists
+    // rather than on the thread pool - Task.Yield() POSTS its continuation to it. Start() is
+    // reached from TrayApp's constructor inside App.OnStartup, which WPF raises from a
+    // Dispatcher.BeginInvoke callback inside the dispatcher frame, where that context is a
+    // DispatcherSynchronizationContext. A bare call therefore ran every cycle on the user
+    // interface thread, including ReadBatteryGuarded's blocking Wait - up to DeviceReadTimeout
+    // per device - raised BatteryChanged there against the contract at the top of this file,
+    // and made Dispose's _pollTask.Wait a self-deadlock: the continuation it waits for needs
+    // the very thread it is blocking, so the wait could only ever run out. Inside Task.Run the
+    // current context is null, so the loop and every resumption after it stay on the pool.
+    internal void Start() => _pollTask = StartLoop(_cts.Token);
 
     // Cancels the current wait and polls immediately. Safe to call from any thread.
     internal void RefreshNow()
@@ -96,24 +107,41 @@ internal sealed class AdaptivePoller : IDisposable
         var old = Interlocked.Exchange(ref _cts, new CancellationTokenSource());
         old.Cancel();
         old.Dispose();
-        _pollTask = PollLoop(_cts.Token);
+        _pollTask = StartLoop(_cts.Token);
     }
+
+    // The token is read once, here, rather than inside the lambda: _cts is replaced by
+    // RefreshNow, and a lambda that re-read the field could start a loop on a token that is
+    // already a later refresh's.
+    Task StartLoop(CancellationToken ct) => Task.Run(() => PollLoop(ct));
 
     public void Dispose()
     {
         _cts.Cancel();
-        try { _pollTask?.Wait(TimeSpan.FromSeconds(5)); } catch { }
+        // Both outcomes are reported. Wait(TimeSpan) throws only when the loop faulted or was
+        // cancelled; a wait that simply runs out returns false and used to be discarded, which
+        // is the one case where the tray exits with the loop still inside a blocking HID read -
+        // a poll loop that stopped polling with nothing in the log to say so.
+        try
+        {
+            if (_pollTask is not null && !_pollTask.Wait(TimeSpan.FromSeconds(5)))
+                Logger.Log("POLL_DISPOSE_WAIT_TIMEOUT after=5s (loop still running at shutdown)");
+        }
+        catch (Exception ex)
+        {
+            var root = ex.GetBaseException();
+            Logger.Log($"POLL_DISPOSE_WAIT_FAILED type={root.GetType().Name} err={root.Message}");
+        }
         _cts.Dispose();
     }
 
     async Task PollLoop(CancellationToken ct)
     {
-        // Detach from the caller (TrayApp ctor via Start(), or RefreshNow()) so the first cycle
-        // runs on a thread-pool thread rather than synchronously up to the first await. This honors
-        // the "BatteryChanged is raised from a thread-pool thread" contract and keeps tray startup
-        // from blocking on device I/O or re-entering a half-constructed TrayApp.
-        await Task.Yield();
-
+        // Start() and RefreshNow() both enter this through Task.Run, so this body and every
+        // resumption after an await are already on a thread-pool thread with no
+        // SynchronizationContext to capture. That is what honours the "BatteryChanged is raised
+        // from a thread-pool thread" contract and keeps tray startup off device I/O; nothing
+        // here may be made to run synchronously on the caller again.
         while (!ct.IsCancellationRequested)
         {
             // Default to the last good interval so a faulted cycle still re-polls instead of
