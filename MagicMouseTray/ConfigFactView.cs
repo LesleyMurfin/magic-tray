@@ -270,9 +270,7 @@ internal static class ConfigFactView
     //
     // Exactly ONE confirmation stands between a click and the whole sequence,
     // and it is plan.Prompt - the planner's own words, shown verbatim by the
-    // caller. Nothing in this file may add a second question to the fix path:
-    // every text below is either that prompt's replacement for a resumed fix
-    // (SigningFixResumeText) or an after-the-fact report.
+    // caller. The text here is for dialogs that run no signing steps.
 
     internal const string SigningFixLabel = "Fix driver signing";
     internal const string SigningFixRevertLabel = "Undo the driver signing fix";
@@ -403,24 +401,6 @@ internal static class ConfigFactView
         + "WHAT YOU NEED TO DO\n"
         + "- Nothing. This PC is already in the state the undo would put it in.\n\n"
         + "OK closes this and changes nothing.";
-
-    // The resumed fix, after the firmware restart. This text REPLACES
-    // plan.Prompt rather than preceding it: a tray that starts with a pending
-    // fix asks exactly one question, and that question has to carry the
-    // planner's own step list inside it or "Yes" would be consent to something
-    // the dialog never named.
-    internal static string SigningFixResumeText(SigningFixPlan plan) => string.Join("\n\n", new[]
-    {
-        "You started the driver signing fix before this PC restarted into its firmware screen. "
-        + "Finish it now?",
-        "WHAT IS LEFT\n"
-        + "- The rest of the fix, below. It is one administrator step and one restart.\n"
-        + "- Answer Yes to run it now, or No to leave this PC exactly as it is.",
-        plan.Prompt,
-        "Yes runs the rest in one administrator step and asks nothing further. No drops the fix "
-        + "and changes nothing - " + SigningFixLabel + " stays on this menu for whenever you want "
-        + "it.",
-    });
 
     // There is deliberately NO post-run dialog on either accepted path. Both
     // of them end in a restart that has already been accepted, so a dialog

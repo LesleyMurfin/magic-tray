@@ -3880,14 +3880,12 @@ internal sealed class TrayApp : IDisposable
         // THE confirmation. plan.Prompt is the planner's own wording - every
         // step, the BitLocker suspension, the reboot and the revert - and is
         // shown verbatim: a UI layer that re-words a consent dialog is a UI
-        // layer that can drop the part the user needed to read. On the resume
-        // path the prompt is wrapped by SigningFixResumeText and REPLACED by
-        // it, never preceded by it, so the resumed fix is still one question.
+        // layer that can drop the part the user needed to read.
         // Button2 - Cancel, or No on the resume - holds the focus, so an Enter
         // meant for a window that was in front a moment ago cannot consent to
         // turning this PC's driver-signing protections off.
         var answer = System.Windows.Forms.MessageBox.Show(
-            resuming ? ConfigFactView.SigningFixResumeText(plan) : plan.Prompt,
+            plan.Prompt,
             TrayMenu.ProductName,
             resuming
                 ? System.Windows.Forms.MessageBoxButtons.YesNo
