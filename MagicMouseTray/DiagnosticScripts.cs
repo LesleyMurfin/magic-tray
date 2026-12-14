@@ -18,14 +18,6 @@ internal static class DiagnosticScripts
     internal const string DiagnoseAndRecoverLabel = "Run diagnose-and-recover.ps1";
     internal const string BtStackSnapshotLabel = "Run mm-bt-stack-snapshot.ps1";
 
-    internal static readonly string[] MenuScriptNames =
-    [
-        CaptureState,
-        DiagnoseDriver,
-        DiagnoseAndRecover,
-        BtStackSnapshot,
-    ];
-
     internal static string? Find(string fileName, string? startDirectory = null)
     {
         if (!IsSafeFileName(fileName))

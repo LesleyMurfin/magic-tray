@@ -8,6 +8,17 @@ namespace MagicMouseTray.Tests;
 
 public class DiagnosticScriptsTests
 {
+    // The names the menu is built from. Nothing in production reads them as a
+    // list - TrayApp.BuildMenu resolves each constant by name - so the list
+    // lives here, with its only consumers.
+    private static readonly string[] MenuScriptNames =
+    [
+        DiagnosticScripts.CaptureState,
+        DiagnosticScripts.DiagnoseDriver,
+        DiagnosticScripts.DiagnoseAndRecover,
+        DiagnosticScripts.BtStackSnapshot,
+    ];
+
     [Fact]
     public void Find_CaptureState_FromNestedBin_WalksUpToScripts()
     {
@@ -85,9 +96,9 @@ public class DiagnosticScriptsTests
                 "diagnose-and-recover.ps1",
                 "mm-bt-stack-snapshot.ps1",
             },
-            DiagnosticScripts.MenuScriptNames);
+            MenuScriptNames);
 
-        foreach (var name in DiagnosticScripts.MenuScriptNames)
+        foreach (var name in MenuScriptNames)
         {
             Assert.DoesNotContain("mm-rev-eng", name, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("mm-magicutilities-capture", name, StringComparison.OrdinalIgnoreCase);
@@ -98,25 +109,8 @@ public class DiagnosticScriptsTests
         }
     }
 
-    // MenuScriptNames is the pinned registry of allowlisted script names, not
-    // what the menu consults: TrayApp.BuildMenu resolves each constant by name
-    // and nothing in production reads this array. It is still the list this
-    // package declares it can run, and a name on it that the package does not
-    // contain is a declaration with nothing behind it: the design doc and this
-    // suite keep describing it, and a reporter is told to use a script nobody
-    // can find.
-    [Fact]
-    public void Allowlist_ListsOnlyScriptsThisRepoShips()
-    {
-        foreach (var name in DiagnosticScripts.MenuScriptNames)
-        {
-            Assert.True(
-                RepoTree.ScriptExists(name),
-                $"DiagnosticScripts.MenuScriptNames lists {name}, which is in neither scripts/ nor the repo root.");
-        }
-    }
-
-    // Same rule for the constants behind the menu: a name or a label that spells
+    // Every name the menu is built from is a literal const on DiagnosticScripts,
+    // so this check covers the registry whole: a name or a label that spells
     // out a .ps1 the package does not carry is dead registration, not a feature.
     [Fact]
     public void Registry_DeclaresNoScriptTheRepoDoesNotShip()
