@@ -123,6 +123,7 @@ if ($CaseFile) {
 
     $invocation = @{ Mac = $case.Mac; LogPath = $case.LogPath }
     if ($case.DryRun) { $invocation['DryRun'] = $true }
+    if ($case.Restore) { $invocation['Restore'] = $true }
 
     $code = 0
     try {
@@ -305,6 +306,7 @@ function New-CaseFile {
         [string]$LogPath,
         [string]$Mac = 'aabbccddeeff',
         [switch]$DryRun,
+        [switch]$Restore,
         [string]$FailValue,
         [string]$AppData,
         [nullable[datetime]]$StartAt
@@ -316,6 +318,7 @@ function New-CaseFile {
         Mac        = $Mac
         LogPath    = $LogPath
         DryRun     = [bool]$DryRun
+        Restore    = [bool]$Restore
         FailValue  = $FailValue
         AppData    = $AppData
         StartAt    = $StartAt
@@ -332,18 +335,31 @@ function Invoke-Case {
         [hashtable]$Hive,
         [string]$Mac = 'aabbccddeeff',
         [switch]$DryRun,
+        [switch]$Restore,
         [string]$FailValue,
         [string]$AppData,
         # Where the script is told to put its log, relative to the case
         # directory. The backups land beside it, unless that directory cannot
         # be prepared and they fall back to %APPDATA%\MagicMouseTray.
-        [string]$LogDir = 'logs'
+        [string]$LogDir = 'logs',
+        # Files to drop in the backup directory before the run, by name:
+        # @{ 'backup-CachedServices-00010000-20250101-120000.bin' = $stock }.
+        # This is how a -Restore case gets originals that an earlier release
+        # wrote, with no run of this script able to produce those names any
+        # more.
+        [hashtable]$SeedFiles
     )
     $dir = Join-Path $script:RunRoot $Name
     $logsDir = Join-Path $dir $LogDir
     $logPath = Join-Path $logsDir 'kbd-patch.log'
     $consolePath = Join-Path $dir 'console.txt'
-    $caseFile = New-CaseFile -Dir $dir -Hive $Hive -LogPath $logPath -Mac $Mac -DryRun:$DryRun -FailValue $FailValue -AppData $AppData
+    $caseFile = New-CaseFile -Dir $dir -Hive $Hive -LogPath $logPath -Mac $Mac -DryRun:$DryRun -Restore:$Restore -FailValue $FailValue -AppData $AppData
+    if ($SeedFiles) {
+        New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
+        foreach ($seed in $SeedFiles.Keys) {
+            [IO.File]::WriteAllBytes((Join-Path $logsDir $seed), [byte[]]$SeedFiles[$seed])
+        }
+    }
 
     & pwsh -NoProfile -File $PSCommandPath -CaseFile $caseFile > $consolePath 2>&1
     $code = $LASTEXITCODE
@@ -508,7 +524,7 @@ try {
     Assert-True -Name 'log: DONE' -Condition ($r1.Log -match 'DONE\.') -Detail $r1.Log
     Assert-True -Name 'log: the non-candidate was skipped for want of a RID' `
         -Condition ($r1.Log -match '00010001\] no RID 0x47 - skip') -Detail $r1.Log
-    $backup1 = @(Get-ChildItem -LiteralPath $r1.LogDir -Filter 'backup-CachedServices-00010000-*.bin')
+    $backup1 = @(Get-ChildItem -LiteralPath $r1.LogDir -Filter 'backup-aabbccddeeff-CachedServices-00010000-*.bin')
     Assert-True -Name 'one backup of the original was written beside the log' -Condition ($backup1.Count -eq 1) `
         -Detail ((Get-ChildItem -LiteralPath $r1.LogDir | ForEach-Object Name) -join ', ')
     if ($backup1.Count -eq 1) {
@@ -638,9 +654,9 @@ try {
         -Detail ('Set-ItemProperty calls: ' + ($r10.SetCall -join ','))
     Assert-True -Name 'log: it never claims the unlock was installed' -Condition ($r10.Log -notmatch 'DONE\. Toggle') -Detail $r10.Log
     Assert-True -Name 'log: DRY-RUN COMPLETE' -Condition ($r10.Log -match 'DRY-RUN COMPLETE\.') -Detail $r10.Log
-    $proposal = @(Get-ChildItem -LiteralPath $r10.LogDir -Filter 'patched-CachedServices-00010000-*.bin')
+    $proposal = @(Get-ChildItem -LiteralPath $r10.LogDir -Filter 'patched-aabbccddeeff-CachedServices-00010000-*.bin')
     Assert-True -Name 'a patched-*.bin proposal was saved beside the backup' `
-        -Condition (($proposal.Count -eq 1) -and (@(Get-ChildItem -LiteralPath $r10.LogDir -Filter 'backup-CachedServices-00010000-*.bin').Count -eq 1)) `
+        -Condition (($proposal.Count -eq 1) -and (@(Get-ChildItem -LiteralPath $r10.LogDir -Filter 'backup-aabbccddeeff-CachedServices-00010000-*.bin').Count -eq 1)) `
         -Detail ((Get-ChildItem -LiteralPath $r10.LogDir | ForEach-Object Name) -join ', ')
     if ($proposal.Count -eq 1) {
         Assert-True -Name 'the proposal is byte-identical to the measured patched record' `
@@ -715,9 +731,9 @@ try {
         'CachedServices' = @{ $hostileName = $stock }
     }
     Assert-Equal -Name 'exit 0' -Expected 0 -Actual $r15.ExitCode
-    $inside = @(Get-ChildItem -LiteralPath $r15.LogDir -File | Where-Object { $_.Name -like 'backup-CachedServices-*evil*' })
+    $inside = @(Get-ChildItem -LiteralPath $r15.LogDir -File | Where-Object { $_.Name -like 'backup-*CachedServices-*evil*' })
     Assert-True -Name 'the backup landed inside the backup directory, its name sanitised' `
-        -Condition (($inside.Count -eq 1) -and ($inside[0].Name -match '^backup-CachedServices-\.\._\.\._\.\._evil-\d{8}-\d{6}-\d+\.bin$')) `
+        -Condition (($inside.Count -eq 1) -and ($inside[0].Name -match '^backup-aabbccddeeff-CachedServices-\.\._\.\._\.\._evil-\d{8}-\d{6}-\d+\.bin$')) `
         -Detail ((Get-ChildItem -LiteralPath $r15.LogDir -File | ForEach-Object Name) -join ', ')
     $stray = @(Get-ChildItem -LiteralPath $r15.Dir -Recurse -File |
             Where-Object { $_.Name -like '*evil*' -and $_.DirectoryName -ne (Resolve-Path $r15.LogDir).Path })
@@ -775,7 +791,7 @@ try {
     Assert-True -Name 'console: the log is named as NOT WRITTEN, not as a file to open' `
         -Condition ($r17.Console -match 'Log: NOT WRITTEN \(') -Detail $r17.Console
     $fallbackFiles = @(if (Test-Path -LiteralPath $fallbackDir) { Get-ChildItem -LiteralPath $fallbackDir | ForEach-Object Name })
-    $fallbackBackup = @($fallbackFiles | Where-Object { $_ -like 'backup-CachedServices-00010000-*.bin' })
+    $fallbackBackup = @($fallbackFiles | Where-Object { $_ -like 'backup-aabbccddeeff-CachedServices-00010000-*.bin' })
     Assert-True -Name 'the original was still saved, in the fallback directory' -Condition ($fallbackBackup.Count -eq 1) `
         -Detail "$fallbackDir holds: $($fallbackFiles -join ', ')"
     if ($fallbackBackup.Count -eq 1) {
@@ -834,12 +850,89 @@ try {
     Assert-True -Name 'the registry was written once, for the record that kept its backup' `
         -Condition (($r20.SetCall.Count -eq 1) -and ($donePart.Count -eq 1) -and ($r20.SetCall[0] -eq $donePart[0])) `
         -Detail ('Set-ItemProperty calls: ' + ($r20.SetCall -join ','))
-    $shared = @(Get-ChildItem -LiteralPath $r20.LogDir -Filter 'backup-CachedServices-A_B-*.bin')
+    $shared = @(Get-ChildItem -LiteralPath $r20.LogDir -Filter 'backup-aabbccddeeff-CachedServices-A_B-*.bin')
     Assert-True -Name 'one backup file, holding the original of the record that was patched' `
         -Condition (($shared.Count -eq 1) -and (Test-ByteMatch ([IO.File]::ReadAllBytes($shared[0].FullName)) $stock)) `
         -Detail ((Get-ChildItem -LiteralPath $r20.LogDir | ForEach-Object Name) -join ', ')
     Assert-True -Name 'log: the collision is named, not silently overwritten' `
         -Condition ($r20.Log -match 'already holds another record''s original from this run') -Detail $r20.Log
+
+    # --------------------------------------------------------------- case 21
+    Set-Case '-Restore puts back the original this script saved'
+    $ownBackup = 'backup-aabbccddeeff-CachedServices-00010000-20250101-120000-4321.bin'
+    $r21 = Invoke-Case -Name 'c21-restore-own-backup' -Restore `
+        -Hive @{ 'CachedServices' = @{ '00010000' = $patched } } `
+        -SeedFiles @{ $ownBackup = $stock }
+    Assert-Equal -Name 'exit 0' -Expected 0 -Actual $r21.ExitCode
+    Assert-True -Name 'the record holds the saved original again' `
+        -Condition (Test-ByteMatch (Get-Record $r21 'CachedServices' '00010000') $stock) `
+        -Detail ('record=' + (ConvertTo-HexText (Get-Record $r21 'CachedServices' '00010000')))
+    Assert-True -Name 'log: RESTORED, naming the file it read' `
+        -Condition ($r21.Log -match 'RESTORED from backup-<mac>-CachedServices-00010000-') -Detail $r21.Log
+    Assert-True -Name 'log: it never claims a patch was installed' `
+        -Condition ($r21.Log -notmatch 'WRITTEN to registry') -Detail $r21.Log
+    $prerestore = @(Get-ChildItem -LiteralPath $r21.LogDir -Filter 'prerestore-aabbccddeeff-CachedServices-00010000-*.bin')
+    Assert-True -Name 'the bytes it replaced were saved first' `
+        -Condition (($prerestore.Count -eq 1) -and (Test-ByteMatch ([IO.File]::ReadAllBytes($prerestore[0].FullName)) $patched)) `
+        -Detail ((Get-ChildItem -LiteralPath $r21.LogDir | ForEach-Object Name) -join ', ')
+
+    # --------------------------------------------------------------- case 22
+    Set-Case '-Restore reads the backups a released version wrote'
+    # v1.1.0 and earlier: no address, no pid. These are the only originals most
+    # users of this undo have, and a run that cannot see them reports "nothing
+    # to put back" with the original sitting in the directory it just read.
+    $releasedBackup = 'backup-CachedServices-00010000-20250914-101500.bin'
+    $r22 = Invoke-Case -Name 'c22-restore-released-backup' -Restore `
+        -Hive @{ 'CachedServices' = @{ '00010000' = $patched } } `
+        -SeedFiles @{ $releasedBackup = $stock }
+    Assert-Equal -Name 'exit 0, not 2' -Expected 0 -Actual $r22.ExitCode
+    Assert-True -Name 'the record holds the saved original again' `
+        -Condition (Test-ByteMatch (Get-Record $r22 'CachedServices' '00010000') $stock) `
+        -Detail ('record=' + (ConvertTo-HexText (Get-Record $r22 'CachedServices' '00010000')))
+    Assert-True -Name "log: it names the file it chose, address-less name and all" `
+        -Condition ($r22.Log -match ([regex]::Escape($releasedBackup))) -Detail $r22.Log
+    Assert-True -Name 'log: it says that file may have been written for another keyboard' `
+        -Condition ($r22.Log -match 'carries no Bluetooth address in its name') -Detail $r22.Log
+    Assert-True -Name 'log: no "nothing to put back" verdict while that file is there' `
+        -Condition ($r22.Log -notmatch 'NOTHING TO UNDO\. No backup') -Detail $r22.Log
+
+    # --------------------------------------------------------------- case 23
+    Set-Case '-Restore with no backup at all reads and writes nothing'
+    $r23 = Invoke-Case -Name 'c23-restore-no-backup' -Restore `
+        -Hive @{ 'CachedServices' = @{ '00010000' = $patched } }
+    Assert-Equal -Name 'exit 2' -Expected 2 -Actual $r23.ExitCode
+    Assert-True -Name 'not one Set-ItemProperty call' -Condition ($r23.SetCall.Count -eq 0) `
+        -Detail ('Set-ItemProperty calls: ' + ($r23.SetCall -join ','))
+    Assert-True -Name 'the record still carries the unlock' `
+        -Condition (Test-ByteMatch (Get-Record $r23 'CachedServices' '00010000') $patched) -Detail 'the record changed'
+    Assert-True -Name 'log: NOTHING TO UNDO, naming the directory it searched' `
+        -Condition (($r23.Log -match 'NOTHING TO UNDO\. No backup') -and ($r23.Log -match ([regex]::Escape($r23.LogDir)))) `
+        -Detail $r23.Log
+
+    # --------------------------------------------------------------- case 24
+    Set-Case 'another keyboard''s backup is never read for this one'
+    $r24 = Invoke-Case -Name 'c24-restore-other-keyboard' -Restore `
+        -Hive @{ 'CachedServices' = @{ '00010000' = $patched } } `
+        -SeedFiles @{ 'backup-112233445566-CachedServices-00010000-20250101-120000-4321.bin' = $stock }
+    Assert-Equal -Name 'exit 2: that file names a different address' -Expected 2 -Actual $r24.ExitCode
+    Assert-True -Name 'not one Set-ItemProperty call' -Condition ($r24.SetCall.Count -eq 0) `
+        -Detail ('Set-ItemProperty calls: ' + ($r24.SetCall -join ','))
+    Assert-True -Name 'the record still carries the unlock' `
+        -Condition (Test-ByteMatch (Get-Record $r24 'CachedServices' '00010000') $patched) -Detail 'the record changed'
+    Assert-True -Name 'no prerestore copy was written' `
+        -Condition (@(Get-ChildItem -LiteralPath $r24.LogDir -Filter 'prerestore-*.bin').Count -eq 0) `
+        -Detail ((Get-ChildItem -LiteralPath $r24.LogDir | ForEach-Object Name) -join ', ')
+
+    # --------------------------------------------------------------- case 25
+    Set-Case 'a backup that itself carries the unlock is refused'
+    $r25 = Invoke-Case -Name 'c25-restore-patched-backup' -Restore `
+        -Hive @{ 'CachedServices' = @{ '00010000' = $patched } } `
+        -SeedFiles @{ 'backup-CachedServices-00010000-20250914-101500.bin' = $patched }
+    Assert-Equal -Name 'exit 3: nothing could be put back' -Expected 3 -Actual $r25.ExitCode
+    Assert-True -Name 'not one Set-ItemProperty call' -Condition ($r25.SetCall.Count -eq 0) `
+        -Detail ('Set-ItemProperty calls: ' + ($r25.SetCall -join ','))
+    Assert-True -Name 'log: BLOCKED, because the saved blob is a patched record' `
+        -Condition ($r25.Log -match 'BLOCKED, nothing was written:.*holds a patched record') -Detail $r25.Log
 
     # ------------------------------------------------------------ per case tally
     Write-Host ''
