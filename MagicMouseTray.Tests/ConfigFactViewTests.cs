@@ -379,64 +379,13 @@ public class ConfigFactViewTests
         Assert.DoesNotContain("\n\n\n", noReason, StringComparison.Ordinal);
     }
 
+    // The undo's own nothing-to-do answer. Everything else the undo says is
+    // in the confirmation the planner builds (SigningFix.RevertPrompt), which
+    // is where it is pinned: there is no dialog after the undo's restart has
+    // been accepted.
     [Fact]
-    public void RevertTextIsKeyedOffTheRevertStepsAndOffersTheFixAgain()
+    public void TheUndoWithNothingToTakeBackClaimsNoChange()
     {
-        // The two legs carry different step values because the elevated script
-        // has to know which direction each setting moves (SigningFix.cs), so a
-        // revert text that read the forward names would describe nothing.
-        var revert = Plan(
-            SigningFixState.Ready, SigningStep.SuspendBitLocker, SigningStep.DisableTestSigning,
-            SigningStep.EnableHvci, SigningStep.Reboot);
-        var done = ConfigFactView.SigningFixRevertDoneText(
-            revert, priorHvciUnreadable: false, sentToFirmware: false);
-
-        Assert.Contains("test signing is off", done, StringComparison.Ordinal);
-        Assert.Contains("Memory integrity is back on", done, StringComparison.Ordinal);
-        // The undo suspends for one restart exactly as the forward fix does; it
-        // never resumes BitLocker, because resuming before the reboot that
-        // rewrites the BCD is what triggers the recovery-key prompt.
-        Assert.DoesNotContain("resumed", done, StringComparison.Ordinal);
-        // Undoing the fix must not lock the user out of redoing it.
-        Assert.Contains(ConfigFactView.SigningFixLabel, done, StringComparison.Ordinal);
-
-        var forward = Plan(
-            SigningFixState.Ready, SigningStep.EnableTestSigning, SigningStep.DisableHvci,
-            SigningStep.Reboot);
-        Assert.DoesNotContain(
-            "Memory integrity is back on",
-            ConfigFactView.SigningFixRevertDoneText(
-                forward, priorHvciUnreadable: false, sentToFirmware: false),
-            StringComparison.Ordinal);
-
-        // The PC whose Memory integrity could not be read before the fix wrote
-        // Enabled=0 over it: there is nothing to restore it TO, so the undo
-        // leaves it off and the report says so rather than letting the user
-        // believe everything went back.
-        var unknown = ConfigFactView.SigningFixRevertDoneText(
-            forward, priorHvciUnreadable: true, sentToFirmware: false);
-        Assert.Contains(SigningFix.UnknownPriorHvci, unknown, StringComparison.Ordinal);
-        Assert.DoesNotContain("Memory integrity is back on", unknown, StringComparison.Ordinal);
-
-        // The one thing the undo cannot put back, and only where this app
-        // really did send the user to the firmware screen. Secure Boot has no
-        // OS API, so a report that claimed the PC was wholly restored would be
-        // claiming an outcome nothing produced.
-        Assert.DoesNotContain("Secure Boot", done, StringComparison.Ordinal);
-        var afterFirmware = ConfigFactView.SigningFixRevertDoneText(
-            revert, priorHvciUnreadable: false, sentToFirmware: true);
-        Assert.Contains(SigningFix.SecureBootNotRestored, afterFirmware, StringComparison.Ordinal);
-        Assert.Contains("does not know whether it is on or off", afterFirmware,
-            StringComparison.Ordinal);
-
-        // And never both: a restore that really happened says what it did, and
-        // does not also claim it could not read the value it just put back.
-        Assert.DoesNotContain(
-            SigningFix.UnknownPriorHvci,
-            ConfigFactView.SigningFixRevertDoneText(
-                revert, priorHvciUnreadable: true, sentToFirmware: false),
-            StringComparison.Ordinal);
-
         var nothing = ConfigFactView.SigningFixNothingToRevertText();
         Assert.Contains("nothing to undo", nothing, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Nothing was changed", nothing, StringComparison.Ordinal);
@@ -455,15 +404,18 @@ public class ConfigFactViewTests
                 var plan = new SigningFixPlan(state, steps, "Prompt body.", "A reason.");
                 AssertAscii(ConfigFactView.SigningFixBlockedText(plan), allowNewline: true);
                 AssertAscii(ConfigFactView.SigningFixResumeText(plan), allowNewline: true);
-                foreach (var unreadable in new[] { false, true })
-                {
-                    foreach (var firmware in new[] { false, true })
-                    {
-                        AssertAscii(
-                            ConfigFactView.SigningFixRevertDoneText(plan, unreadable, firmware),
-                            allowNewline: true);
-                    }
-                }
+            }
+        }
+
+        // The undo's own confirmation, over every record the undo can be
+        // given: it is the only thing this leg shows the user.
+        foreach (var prior in Enum.GetValues<SystemConfigChecker.HvciState>())
+        {
+            foreach (var sentToFirmware in new[] { false, true })
+            {
+                AssertAscii(
+                    SigningFix.BuildRevertPlan(true, false, prior, sentToFirmware).Prompt,
+                    allowNewline: true);
             }
         }
 

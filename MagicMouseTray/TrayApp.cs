@@ -4082,10 +4082,12 @@ internal sealed class TrayApp : IDisposable
             // user to finish something she just undid. It goes with the
             // one-shot self-start, which has nothing left to resume.
             SetPendingSigningFix(false, "revert");
-            // And the firmware-trip record goes with it: the dialog below is
-            // where this app says, once, that Secure Boot is the one thing it
-            // cannot put back. Keeping the record past that would re-say it on
-            // every later undo of a fix this one already took back.
+            // And the firmware-trip record goes with it: the undo the user
+            // just confirmed is the one that told her, in its confirmation,
+            // that Secure Boot is the one thing it cannot put back
+            // (SigningFix.SecureBootNotRestored). Keeping the record past that
+            // would re-say it on every later undo of a fix this one already
+            // took back.
             _config.SetSigningFixSentToFirmware(false);
         }
         _config.SetSigningFixPriorHvci(
@@ -4094,15 +4096,12 @@ internal sealed class TrayApp : IDisposable
         switch (outcome)
         {
             case InstallOutcome.Confirmed:
-                System.Windows.Forms.MessageBox.Show(
-                    ConfigFactView.SigningFixRevertDoneText(
-                        plan,
-                        priorHvciUnreadable:
-                            recordBeforeRun == SystemConfigChecker.HvciState.Unreadable,
-                        sentToFirmware: sentToFirmware),
-                    TrayMenu.ProductName,
-                    System.Windows.Forms.MessageBoxButtons.OK,
-                    System.Windows.Forms.MessageBoxIcon.Information);
+                // No dialog: the restart has already been accepted, so this
+                // process has the seconds Windows takes to tear the session
+                // down, and every word it would have said - what went back,
+                // what could not be read, and that Secure Boot is the one thing
+                // this undo cannot restore - is in the confirmation the user
+                // read before she agreed (SigningFix.RevertPrompt).
                 break;
             case InstallOutcome.Cancelled:
                 System.Windows.Forms.MessageBox.Show(

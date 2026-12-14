@@ -620,8 +620,8 @@ internal static class SigningFix
     // an unreadable reading is not a reason to leave the scroll wheel dead -
     // but it means nobody measured what was there, so the undo has nothing to
     // restore TO. Writing Enabled=1 would be a guess reported as a restore, so
-    // the undo leaves the value alone and says so, in the confirmation and in
-    // the report afterwards (ConfigFactView.SigningFixRevertDoneText).
+    // the undo leaves the value alone and says so, in the one confirmation the
+    // user reads before she agrees to it (RevertPrompt).
     internal const string UnknownPriorHvci =
         "Magic Tray could not read what Memory integrity was set to before the fix turned it "
         + "off, so it does not guess: Memory integrity is left off. You can turn it back on in "

@@ -630,6 +630,16 @@ public class SigningFixTests
         // The undo has to be honest about its own cost: scroll stops if this
         // mouse was relying on a self-signed driver.
         Assert.Contains("scroll stops working", plan.Prompt, StringComparison.Ordinal);
+
+        // It suspends for its own one restart and never RESUMES before that
+        // restart: resuming re-seals the TPM against measurements the next boot
+        // no longer matches, which is the recovery prompt the suspend exists to
+        // avoid. So no word of this dialog may offer one.
+        Assert.DoesNotContain("resumed", plan.Prompt, StringComparison.Ordinal);
+
+        // Undoing the fix must not lock the user out of redoing it.
+        Assert.Contains("TO REDO", plan.Prompt, StringComparison.Ordinal);
+        Assert.Contains(ConfigFactView.SigningFixLabel, plan.Prompt, StringComparison.Ordinal);
     }
 
     [Fact]

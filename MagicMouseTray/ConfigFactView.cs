@@ -404,68 +404,6 @@ internal static class ConfigFactView
         + "- Nothing. This PC is already in the state the undo would put it in.\n\n"
         + "OK closes this and changes nothing.";
 
-    // The undo ran: what it actually did, built from the plan's own steps and
-    // from this app's own records, never from what the undo was asked for. It
-    // keeps two promises: the reboot the user confirmed is under way, and the
-    // way back IN is still on the menu - a user who undid the fix by mistake is
-    // not locked out of redoing it.
-    //
-    // Keyed off the revert-only steps (SigningFix.cs: DisableTestSigning,
-    // EnableHvci), never off the forward ones: the elevated script needs to
-    // know which direction each setting moves, so the two legs carry different
-    // step values and a text that read the forward names would silently
-    // describe nothing. SuspendBitLocker is shared with the forward legs
-    // because the undo rewrites the same boot configuration and needs the same
-    // one-restart suspend to avoid the recovery-key prompt.
-    //
-    // priorHvciUnreadable is the one thing the step list cannot say. The fix
-    // runs on a PC whose Memory integrity could not be read, and writes
-    // Enabled=0 over a value nobody measured; the undo will not guess what to
-    // put back there, so there is no EnableHvci step - and a report that said
-    // nothing about it would leave the user believing everything went back.
-    //
-    // sentToFirmware is this app's record that the fix restarted this PC into
-    // the firmware screen. Secure Boot is the one thing the undo cannot put
-    // back, so a report that stopped at "everything is back" would be the same
-    // over-claim in the other direction.
-    internal static string SigningFixRevertDoneText(
-        SigningFixPlan plan, bool priorHvciUnreadable, bool sentToFirmware)
-    {
-        var blocks = new List<string>(6)
-        {
-            "The undo ran and this PC is rebooting now, as the confirmation said it would.",
-            "WHAT YOU NEED TO DO\n"
-            + "- Nothing. Let the PC restart.",
-        };
-
-        if (SigningFix.HasStep(plan.Steps, SigningStep.DisableTestSigning))
-        {
-            blocks.Add("After the reboot test signing is off: the Test Mode watermark goes from "
-                + "the desktop, and Windows stops loading the self-signed scroll driver, so the "
-                + "wheel goes back to however it behaved before the fix.");
-        }
-
-        if (SigningFix.HasStep(plan.Steps, SigningStep.EnableHvci))
-            blocks.Add("Memory integrity is back on, which is the state Windows ships with.");
-        else if (priorHvciUnreadable)
-            blocks.Add(SigningFix.UnknownPriorHvci);
-
-        if (sentToFirmware)
-            blocks.Add(SigningFix.SecureBootNotRestored);
-
-        if (SigningFix.HasStep(plan.Steps, SigningStep.SuspendBitLocker))
-        {
-            blocks.Add("BitLocker protection is suspended for this one reboot, exactly as the "
-                + "fix itself did it, so the boot configuration change does not ask you for a "
-                + "recovery key. It is active again when Windows comes back.");
-        }
-
-        blocks.Add("TO REDO\n"
-            + "One click: " + SigningFixLabel + " is still on this menu if you want the scroll "
-            + "driver loading again.");
-        return string.Join("\n\n", blocks);
-    }
-
     // The resumed fix, after the firmware restart. This text REPLACES
     // plan.Prompt rather than preceding it: a tray that starts with a pending
     // fix asks exactly one question, and that question has to carry the
