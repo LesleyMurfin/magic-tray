@@ -175,7 +175,7 @@
             "name": "Can I make the 2024 USB-C Magic Mouse scroll on Windows yet?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Not yet. The community driver for that mouse isn't published, so nobody can download or install it, and its battery percent works with no driver anyway."
+              "text": "Not yet. The community driver for that mouse has no signed build, so its installer stops before installing anything, and its battery percent works with no driver anyway."
             }
           },
           {
@@ -317,7 +317,7 @@
       <p class="credit">2024 Magic Mouse underside: Apple product image, © Apple Inc., used unmodified apart from resizing; not Creative Commons licensed.</p>
       <p>The driver itself lives on this project's <a href="https://drivers.magictray.app/">driver pages</a>. It will appear there when it is finished.</p>
       <ul class="facts">
-        <li><strong>Community driver:</strong> the tray's <strong>Driver</strong> menu lists it, but it isn't published. Pick it and the tray stops with an error.</li>
+        <li><strong>Community driver:</strong> the tray's <strong>Driver</strong> menu lists it, but the pinned package carries its installer and no signed build of the driver. Pick it and the tray takes one administrator approval, runs that installer, and reports the error it stops with. Nothing is installed.</li>
         <li><strong>Patched Apple driver:</strong> real today. Scrolling or battery, never both, and unconfirmed.</li>
         <li><strong>Microsoft has checked neither.</strong> Both need a Windows startup setting that lowers a real protection.</li>
       </ul>
@@ -331,7 +331,12 @@
           <li>On a work PC, a bad deal. A <a href="funding.html">driver Microsoft has checked</a> removes all of it.</li>
         </ul>
       </details>
-      <p class="note">Picking the community driver before it is published never quietly switches you to the patched Apple driver instead. File paths and HID detail: <a href="magic-mouse-2024.html#details">the 2024 mouse page</a>.</p>
+      <p class="note">Picking the community driver never quietly switches you to the patched Apple driver instead. File paths and HID detail: <a href="magic-mouse-2024.html#details">the 2024 mouse page</a>.</p>
+      <details>
+        <summary>Show the technical details</summary>
+        <p>The <strong>KMDF</strong> item downloads one fixed commit of <code>magic-mouse-v3-windows-fix</code> — never a branch, which could be changed under you — checks the download against the SHA-256 recorded in the app before anything is unpacked or run, and then looks for <code>v2-kmdf-driver/Install-KMDF.cmd</code>. If the download does not match that checksum, the tray says so and stops: nothing is unpacked and nothing runs. That installer <em>is</em> in the pinned commit, so Windows asks you for administrator approval and the installer runs — and today it stops with an error, because the pinned package carries the driver's source and its INF but no signed driver file, which its own installer refuses to go on without. You get the admin prompt, a console window, a log at <code>C:\ProgramData\MagicMouseDriver\install.log</code>, and a failure message in the tray. Nothing is installed, and it never quietly switches you to the patched Apple driver instead.</p>
+        <p>Both routes need <code>bcdedit /set testsigning on</code> and HVCI off, and both undo. <strong>Patched Apple driver</strong> runs <code>v1-binary-patch/installer/Install-MagicMousePatch.ps1</code>, which is in that commit, with scroll and battery mutually exclusive.</p>
+      </details>
 
       <h2 id="faq">Questions</h2>
       <div class="accordion two-col">
@@ -345,7 +350,7 @@
         </details>
         <details>
           <summary>Can I make the 2024 USB-C Magic Mouse scroll on Windows yet?<svg class="chev" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
-          <div class="a-body"><p>Not yet. The community driver for that mouse isn't published, so nobody can download or install it, and its battery percent works with no driver anyway.</p></div>
+          <div class="a-body"><p>Not yet. The community driver for that mouse has no signed build, so its installer stops before installing anything, and its battery percent works with no driver anyway.</p></div>
         </details>
         <details>
           <summary>Will Magic Tray change my mouse driver without asking?<svg class="chev" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
