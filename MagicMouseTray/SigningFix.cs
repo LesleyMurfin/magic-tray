@@ -8,7 +8,7 @@ namespace MagicMouseTray;
 
 // The automated driver-signing fix: ONE confirmation, ONE UAC prompt, then
 // every step this PC actually needs, in order, without another question
-// (AGENTS.md:76).
+// (AGENTS.md, "Hard product constraints": the driver-signing bullet).
 //
 // Two parts on purpose, so every rule is testable without a PC: BuildPlan is
 // pure - three readings and a resume flag in, an ordered step list and the exact
@@ -23,11 +23,12 @@ namespace MagicMouseTray;
 //   Secure Boot is firmware. There is no API, no registry value and no command
 //   that turns it off from inside Windows, and while it is on `bcdedit /set
 //   testsigning on` is refused outright with "The value is protected by Secure
-//   Boot policy" (SystemConfigChecker.cs:421-425). The automated answer is
-//   therefore `shutdown /r /fw /t 0` - restart straight
-//   into this PC's own firmware setup screen, where the user flips it - and a
-//   pending marker in Config so the tray can offer to finish the job when
-//   Windows comes back. That is the whole of the NeedsFirmware branch.
+//   Boot policy" (SystemConfigChecker.SecureBootBlocksTestMode). The automated
+//   answer is therefore `shutdown /r /fw /t 0` - restart straight into this
+//   PC's own firmware setup screen, where the user flips it - and the pending
+//   marker TrayApp keeps across that restart, so the tray can offer to finish
+//   the job when Windows comes back. That is the whole of the NeedsFirmware
+//   branch.
 //
 // Everything else IS automatable and is done in one elevated pass: suspend
 // BitLocker for exactly one reboot (so the 48-digit recovery key is never
@@ -97,16 +98,16 @@ internal static class SigningFix
         @"HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity";
 
     // Status tokens the generated script writes, and the only ones the poller
-    // below accepts. Same sidecar shape as DeviceRepair (DeviceRepair.cs:33-35,
-    // 580-638), because ExitCode is unavailable once UseShellExecute is true.
+    // below accepts. Same sidecar shape as DeviceRepair.LaunchElevated,
+    // because ExitCode is unavailable once UseShellExecute is true.
     const string TokenRunning = "running";
     const string TokenOk = "ok";
     const string TokenFailed = "failed";
 
     // The elevated pass does registry writes, a bcdedit write and a shutdown
-    // request. Two minutes is the same ceiling DeviceRepair uses
-    // (DeviceRepair.cs:610). It bounds how long THIS process waits, not the
-    // elevated child: Kill on a high-integrity process from a medium-integrity
+    // request. Two minutes is the same ceiling DeviceRepair.ElevatedCeiling
+    // uses. It bounds how long THIS process waits, not the elevated
+    // child: Kill on a high-integrity process from a medium-integrity
     // one is refused, so a hung elevated pass is reported as a failure here
     // while the script itself keeps running.
     static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(2);
@@ -169,19 +170,15 @@ internal static class SigningFix
             return new SigningFixPlan(
                 SigningFixState.NothingToDo,
                 [],
+                // One sentence on purpose. Prompt is shown at the two call
+                // sites that run something, and this state runs nothing: the
+                // dialog a user actually sees here is
+                // ConfigFactView.SigningFixNothingToDoText. The record still
+                // owes a prompt, but a second full-length copy of a dialog
+                // nobody displays is only something to drift out of step.
                 "There is nothing to fix: this PC is already set up to load the mouse's "
-                + "self-signed scroll driver.\n\n"
-                + "WHAT HAPPENS NOW\n"
-                + "- Nothing. Magic Tray will not ask for administrator and will not restart "
-                + "this PC.\n\n"
-                + "WHAT YOU NEED TO DO\n"
-                + "- Nothing here. Test Mode is already on and Memory integrity (Core "
-                + "isolation) is already off.\n"
-                + "- If the scroll wheel still does not work, the problem is the driver or the "
-                + "device itself, and the top row of this menu reports that.\n\n"
-                + "TO UNDO\n"
-                + "One click: \"Undo the driver signing fix\" on this same menu puts all of it "
-                + "back (" + TestSigningOffCommand + ", Memory integrity back on, one restart).",
+                + "self-signed scroll driver, so Magic Tray will not ask for administrator and "
+                + "will not restart this PC.",
                 null);
         }
 
@@ -200,24 +197,12 @@ internal static class SigningFix
                 return new SigningFixPlan(
                     SigningFixState.Unavailable,
                     [],
-                    "The fix stopped: the one setting it needed from you is still on.\n\n"
-                    + "WHAT HAPPENED\n"
-                    + "- " + reason + "\n"
-                    + "- Magic Tray already restarted this PC into the firmware setup screen "
-                    + "once, and it will not restart this PC again on its own.\n\n"
-                    + "WHAT YOU NEED TO DO, IF YOU WANT TO TRY AGAIN\n"
-                    + "- Start \"Fix driver signing\" again from this menu: it restarts this PC "
-                    + "into the firmware setup screen.\n"
-                    + "- There, look in the Security menu first, then the Boot menu, for the "
-                    + "setting named Secure Boot. That is the one that was missed.\n"
-                    + "- Set Secure Boot to Disabled - not just saved, actually set to Disabled "
-                    + "- then save and exit (F10 on most PCs).\n"
-                    + "- Turning it off lowers this PC's boot security for as long as it stays "
-                    + "off.\n\n"
-                    + "WHAT THIS CHANGED ON THIS PC\n"
-                    + "- Nothing, and nothing is left half-done: Memory integrity and Test Mode "
-                    + "are exactly as they were.\n\n"
-                    + "OK closes this and changes nothing.",
+                    // One sentence, same reason as the NothingToDo prompt
+                    // above: nothing runs from this state, so what the user
+                    // sees is ConfigFactView.SigningFixBlockedText, built from
+                    // BlockedReason rather than from this line.
+                    "The fix stopped: Secure Boot is still on, nothing was changed, and Magic "
+                    + "Tray will not restart this PC again on its own.",
                     reason);
             }
 
@@ -243,7 +228,8 @@ internal static class SigningFix
             null);
     }
 
-    // The undo, offered wherever there is something to undo (AGENTS.md:76):
+    // The undo, offered wherever there is something to undo (AGENTS.md,
+    // "Hard product constraints": the driver-signing bullet):
     // Test Mode off, Memory integrity back on, one restart. It is never blocked
     // by Secure Boot - turning test signing OFF is always permitted by Windows,
     // Secure Boot or not - so the undo is available on every PC, including one
@@ -256,19 +242,29 @@ internal static class SigningFix
     // again when Windows comes back. Resuming BitLocker BEFORE that restart -
     // which is what this plan used to do - re-seals against measurements the
     // next boot no longer matches, which is the lockout it claimed to prevent.
-    internal static SigningFixPlan BuildRevertPlan(bool? testSigningOn, bool? hvciOn)
+    //
+    // fixTurnedHvciOff is the one thing the readings cannot say: whether THIS
+    // app is why Memory integrity is off. An undo may only put back what the
+    // fix took away, so Enabled=1 is written only when the fix recorded that it
+    // wrote Enabled=0. Without that record, a PC that never configured Memory
+    // integrity at all - no scenario key, which is the ordinary OEM state - or
+    // one whose owner turned it off herself would be "restored" into a state it
+    // was never in, because the script's New-Item creates the key it writes to.
+    internal static SigningFixPlan BuildRevertPlan(
+        bool? testSigningOn, bool? hvciOn, bool fixTurnedHvciOff)
     {
         bool needTestSigning = testSigningOn != false;
-        bool needHvci = hvciOn != true;
+        bool needHvci = fixTurnedHvciOff && hvciOn != true;
 
         if (!needTestSigning && !needHvci)
         {
             return new SigningFixPlan(
                 SigningFixState.NothingToDo,
                 [],
-                "Nothing to undo. Test Mode is already off and Memory integrity (Core isolation) is "
-                + "already on, so this PC is back to loading only drivers Windows trusts. Magic "
-                + "Tray will not ask for administrator and will not restart this PC.",
+                // Not displayed either: the undo's own nothing-to-do dialog is
+                // ConfigFactView.SigningFixNothingToRevertText.
+                "There is nothing to undo: this PC is already back the way it was, so Magic Tray "
+                + "will not ask for administrator and will not restart this PC.",
                 null);
         }
 
@@ -320,7 +316,11 @@ internal static class SigningFix
         SigningStep.EnableHvci =>
             "Magic Tray: turns Memory integrity (Core isolation) back on "
             + "(Enabled = 1 under HypervisorEnforcedCodeIntegrity)",
-        _ => "Magic Tray: an unrecognised step, which Magic Tray will not run",
+        // Same answer as ScriptFor, and for the same reason: IsRunnable refuses
+        // any step Enum.IsDefined does not know, so a step that reaches here is
+        // a plan built by hand, and prose for it would be a dialog describing a
+        // step nothing can run.
+        _ => throw new InvalidOperationException($"SigningFix has no step text for step {step}."),
     };
 
     // Numbered from 1 and never trailing a newline: sections are joined by
@@ -409,10 +409,20 @@ internal static class SigningFix
     static string ChangesSection(IReadOnlyList<SigningStep> steps, bool firmware)
     {
         var sb = new StringBuilder("WHAT THIS CHANGES ON THIS PC\n");
-        sb.Append("- A \"Test Mode\" watermark sits in the corner of the desktop. That is the "
-            + "sign it worked.\n");
-        sb.Append("- Windows will load drivers Microsoft has not checked, including this mouse's "
-            + "self-signed driver, which is the point.\n");
+
+        // The watermark and the unchecked drivers are what turning Test Mode ON
+        // costs, so they belong only to a plan that contains that step. The
+        // firmware pass is the suspend and the trip and nothing else: promising
+        // a watermark there describes a change that is not going to happen on
+        // this pass, and the same goes for a PC that already had Test Mode on.
+        bool testMode = HasStep(steps, SigningStep.EnableTestSigning);
+        if (testMode)
+        {
+            sb.Append("- A \"Test Mode\" watermark sits in the corner of the desktop. That is the "
+                + "sign it worked.\n");
+            sb.Append("- Windows will load drivers Microsoft has not checked, including this "
+                + "mouse's self-signed driver, which is the point.\n");
+        }
         if (HasStep(steps, SigningStep.DisableHvci))
         {
             sb.Append("- Memory integrity (Core isolation) is off until you undo this "
@@ -423,8 +433,23 @@ internal static class SigningFix
             sb.Append("- Secure Boot stays off until you turn it back on, which lowers this PC's "
                 + "boot security.\n");
         }
-        sb.Append("- All of that is a real reduction in this PC's security for as long as Test "
-            + "Mode stays on.");
+        if (testMode)
+        {
+            sb.Append("- All of that is a real reduction in this PC's security for as long as "
+                + "Test Mode stays on.");
+        }
+        else if (firmware)
+        {
+            sb.Append("- Test Mode and Memory integrity (Core isolation) are NOT changed on this "
+                + "pass: this restart only gets you to the firmware screen, and Magic Tray asks "
+                + "you once more before it changes either of them.");
+        }
+        else
+        {
+            sb.Append("- Test Mode is already on, so this pass does not change it. Memory "
+                + "integrity going off is a real reduction in this PC's security until you undo "
+                + "this.");
+        }
         return sb.ToString();
     }
 
@@ -542,17 +567,6 @@ internal static class SigningFix
     static bool IsRebootStep(SigningStep step) =>
         step is SigningStep.Reboot or SigningStep.RebootToFirmware;
 
-    // A revert is recognised by the steps that only a revert can contain. The
-    // marker exists to say "a FORWARD fix is half-done", so the undo must never
-    // set it, and finishing the undo clears it.
-    static bool IsRevert(SigningFixPlan plan)
-    {
-        foreach (var step in plan.Steps)
-            if (step is SigningStep.DisableTestSigning or SigningStep.EnableHvci)
-                return true;
-        return false;
-    }
-
     // Every plan this method will run has to end in exactly one reboot, contain
     // no step twice, and contain no step this build cannot translate into
     // script. Anything else is a caller that built a plan by hand, and the
@@ -575,27 +589,6 @@ internal static class SigningFix
         return true;
     }
 
-    // The pending-fix marker, written through the existing settings store
-    // (Config.cs:12-14) and never through a second one. A fresh Config.Load()
-    // each time on purpose: this runs on the thread pool, a long way from the
-    // tray's own instance, and the file on disk is the thing the next process
-    // reads after the reboot.
-    static void Mark(bool pending)
-    {
-        try
-        {
-            Config.Load().SetSigningFixPending(pending);
-            Logger.Log($"SIGNING_FIX_MARKER pending={pending.ToString().ToLowerInvariant()}");
-        }
-        catch (Exception ex)
-        {
-            // A marker that could not be written costs the resume prompt, not
-            // the fix: the steps still run and the next config read simply sees
-            // nothing pending.
-            Logger.Log($"SIGNING_FIX_MARKER_FAILED err=\"{ex.Message}\"");
-        }
-    }
-
     internal static string StatusSidecarPath(long nonce) =>
         Path.Combine(Path.GetTempPath(), $"mm-signing-{ProcIdSegment()}-{ValidateNonce(nonce)}.status");
 
@@ -604,7 +597,7 @@ internal static class SigningFix
 
     // Both segments cross the elevation boundary as part of a file name on both
     // sides, so both are rendered as plain digits and nothing else - same rule
-    // and same reason as DeviceRepair.cs:114-130.
+    // and same reason as DeviceRepair.ValidateNonce.
     static string ValidateNonce(long nonce)
     {
         if (nonce <= 0)
@@ -649,14 +642,22 @@ internal static class SigningFix
     //              whole situation.
     //   shutdown   last, always. The status file is written BEFORE the shutdown
     //              request, because Windows can tear this process down the
-    //              moment the request is accepted; if the request itself is
-    //              refused the status is overwritten with the refusal.
+    //              moment the request is accepted.
     //
     // Every hard stop goes through Fail, which appends what this run had
     // ALREADY changed before it stopped. A sequence that suspended BitLocker
     // and turned Memory integrity off and then lost bcdedit has left this PC
     // somewhere, and the dialog that says so is the difference between a user
     // who can undo it and one who does not know there is anything to undo.
+    //
+    // Fail also owns the suspend it may be leaving behind. -rebootcount 1 only
+    // clears on an actual restart, and no failure branch ever reaches the
+    // restart, so a drive suspended here would stay unprotected until some
+    // unrelated reboot. It is put back - unless a boot-configuration write has
+    // already landed, because re-sealing the TPM against measurements the next
+    // boot no longer matches is precisely the 48-digit recovery prompt the
+    // suspend exists to avoid. In that one case protection stays suspended and
+    // the detail says so, and tells the user the restart is what restores it.
     internal static string BuildScript(SigningFixPlan plan, long nonce)
     {
         if (!IsRunnable(plan))
@@ -672,6 +673,8 @@ internal static class SigningFix
             $hvciKey = '__HVCIKEY__'
             $sysDrive = $env:SystemDrive
             $done = @()
+            $bitlockerSuspended = $false
+            $bootConfigChanged = $false
             function Write-Status([string]$token, [string]$detail) {
                 ($token + "`r`n" + $detail) | Set-Content -LiteralPath $statusFile -Encoding UTF8
             }
@@ -679,6 +682,39 @@ internal static class SigningFix
                 if ($done.Count -gt 0) {
                     $detail += "`r`n`r`nAlready changed on this PC before this stopped: " +
                         ($done -join '; ') + '.'
+                }
+                if ($bitlockerSuspended) {
+                    if ($bootConfigChanged) {
+                        $detail += "`r`n`r`nBitLocker protection stays suspended until this " +
+                            "PC restarts. Boot settings have already changed, and turning " +
+                            "protection back on before the restart is exactly what makes " +
+                            "Windows ask for the 48-digit recovery key. " +
+                            "Restart this PC to put BitLocker protection back."
+                    } else {
+                        # Pre-set, because $LASTEXITCODE still holds the PREVIOUS
+                        # command's code when manage-bde cannot be run at all,
+                        # and a stale 0 would report protection restored when it
+                        # was not.
+                        $reExit = -1
+                        $reOut = ''
+                        try {
+                            $reOut = (& manage-bde.exe -protectors -enable $sysDrive 2>&1 |
+                                Out-String).Trim()
+                            $reExit = $LASTEXITCODE
+                        } catch {
+                            $reOut = $_.Exception.Message
+                        }
+                        Write-Host "SIGNING_FIX_BITLOCKER reenable-exit=$reExit"
+                        Write-Host $reOut
+                        if ($reExit -eq 0) {
+                            $detail += "`r`n`r`nBitLocker protection has been turned back on."
+                        } else {
+                            $detail += "`r`n`r`nBitLocker protection is still suspended and " +
+                                "could not be turned back on (exit " + $reExit + "): " + $reOut +
+                                "`r`n`r`nRestart this PC, or run this in an administrator " +
+                                "Command Prompt: manage-bde -protectors -enable " + $sysDrive
+                        }
+                    }
                 }
                 Write-Status '__FAILED__' $detail
                 exit 1
@@ -702,7 +738,8 @@ internal static class SigningFix
 
         // This script has no business naming a driver installer, pnputil or a
         // FLIP value - it changes boot policy and nothing else - so the same
-        // guard DeviceRepair.cs:289-293 uses is kept as a tripwire.
+        // guard DeviceRepair's script builders use against
+        // DeviceEnable.ForbiddenNames is kept here as a tripwire.
         foreach (var name in DeviceEnable.ForbiddenNames)
         {
             if (script.Contains(name, StringComparison.OrdinalIgnoreCase))
@@ -743,6 +780,7 @@ internal static class SigningFix
                         "active is what makes Windows ask for the 48-digit recovery key after " +
                         "the restart. manage-bde reported (exit $bdeExit): " + $bdeOut)
                 }
+                $bitlockerSuspended = $true
                 $done += 'BitLocker protection suspended until the next restart'
             }
 
@@ -796,6 +834,7 @@ internal static class SigningFix
             if ($bcdExit -ne 0) {
                 Fail ("bcdedit /set testsigning on failed (exit $bcdExit): " + $bcdOut)
             }
+            $bootConfigChanged = $true
             $done += 'Test Mode turned on (bcdedit /set testsigning on)'
 
             """,
@@ -810,6 +849,7 @@ internal static class SigningFix
             if ($bcdExit -ne 0) {
                 Fail ("bcdedit /set testsigning off failed (exit $bcdExit): " + $bcdOut)
             }
+            $bootConfigChanged = $true
             $done += 'Test Mode turned off (bcdedit /set testsigning off)'
 
             """,
@@ -849,8 +889,12 @@ internal static class SigningFix
 
     // One elevated pass for the whole plan. The caller has already shown
     // plan.Prompt and the user said yes; from here nothing asks anything.
+    //
+    // The pending-fix marker is deliberately NOT written here. TrayApp owns it
+    // (SetPendingSigningFix), on the same transitions, and two writers of one
+    // setting is one writer too many - so this file never touches Config.
     [SupportedOSPlatform("windows")]
-    internal static async Task<InstallOutcome> RunAsync(SigningFixPlan plan, CancellationToken ct = default)
+    internal static async Task<InstallOutcome> RunAsync(SigningFixPlan plan)
     {
         LastFailureReason = null;
 
@@ -858,23 +902,16 @@ internal static class SigningFix
         {
             // Not Failed: nothing went wrong, there is simply nothing this PC
             // needs or nothing it can do - which is what Unavailable means
-            // (DriverInstaller.cs:11-16).
+            // (see InstallOutcome).
             Logger.Log($"SIGNING_FIX_REFUSED state={plan.State} steps={plan.Steps.Count}");
             return InstallOutcome.Unavailable;
         }
 
-        var revert = IsRevert(plan);
+        // The only thing the outcome alone cannot say: which restart was asked
+        // for. steps= below carries the direction and everything else.
         var needsResume = HasStep(plan.Steps, SigningStep.RebootToFirmware);
         var stepList = string.Join(",", plan.Steps);
-        Logger.Log($"SIGNING_FIX_RUN state={plan.State} revert={revert.ToString().ToLowerInvariant()} steps={stepList}");
-
-        // The marker goes down BEFORE the elevated pass, because the pass ends
-        // in a restart: once shutdown is accepted there is no later moment in
-        // this process that is guaranteed to run. A forward fix that gets
-        // interrupted is then still resumable, and a fix that completes clears
-        // it below.
-        if (!revert)
-            Mark(true);
+        Logger.Log($"SIGNING_FIX_RUN state={plan.State} steps={stepList}");
 
         var nonce = AttemptNonce.Next();
         var script = BuildScript(plan, nonce);
@@ -887,36 +924,23 @@ internal static class SigningFix
             // The launch blocks until the elevated script exits or the sidecar
             // settles, so it goes on the thread pool and the UI thread stays
             // free. The UAC prompt is modal to the user, not to us.
-            run = await Task.Run(() => LaunchElevated(scriptPath, script, statusPath), ct)
+            run = await Task.Run(() => LaunchElevated(scriptPath, script, statusPath))
                 .ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            // The tray is shutting down or the caller gave up waiting. The
-            // elevated script may still be running, so the marker is left where
-            // it is: a half-done fix that nobody cleared is exactly what the
-            // marker is for.
-            Logger.Log("SIGNING_FIX_RESULT outcome=Cancelled reason=token");
-            return InstallOutcome.Cancelled;
         }
         catch (Exception ex)
         {
             LastFailureReason = ex.Message;
             Logger.Log($"SIGNING_FIX_RESULT outcome=Failed reason=launch err=\"{ex.Message}\"");
-            if (!revert)
-                Mark(false);
             return InstallOutcome.Failed;
         }
 
         if (run.Declined)
         {
             // The user said no at the UAC prompt (Win32 1223,
-            // DriverInstaller.cs:959-960). Nothing ran, so nothing is pending
-            // and the caller must not show an error for a decision the user
-            // made.
+            // DriverInstaller.IsUacDeclined). Nothing ran, so nothing is
+            // pending and the caller must not show an error for a decision the
+            // user made.
             Logger.Log("SIGNING_FIX_RESULT outcome=Cancelled reason=uac-declined");
-            if (!revert)
-                Mark(false);
             return InstallOutcome.Cancelled;
         }
 
@@ -933,27 +957,20 @@ internal static class SigningFix
             Logger.Log(
                 $"SIGNING_FIX_RESULT outcome=Failed started={run.Started.ToString().ToLowerInvariant()} "
                 + $"token={(run.Token.Length == 0 ? "none" : run.Token)} detail=\"{LastFailureReason}\"");
-            if (!revert)
-                Mark(false);
             return InstallOutcome.Failed;
         }
 
         // Confirmed means every configuration step applied and the restart was
-        // requested; the PC is on its way down as this returns. The marker
-        // survives only when the firmware trip is what was requested, because
-        // that is the one plan that leaves work for after the reboot.
-        if (!needsResume)
-            Mark(false);
+        // requested; the PC is on its way down as this returns.
         Logger.Log(
-            $"SIGNING_FIX_RESULT outcome=Confirmed reboot={(needsResume ? "firmware" : "normal")} "
-            + $"pending={(needsResume && !revert).ToString().ToLowerInvariant()}");
+            $"SIGNING_FIX_RESULT outcome=Confirmed reboot={(needsResume ? "firmware" : "normal")}");
         return InstallOutcome.Confirmed;
     }
 
-    // Same elevation shape as DeviceRepair.LaunchElevated (DeviceRepair.cs:
-    // 580-638): write the script, ShellExecute it with Verb=runas, and poll the
-    // status sidecar because ExitCode is unavailable once UseShellExecute is
-    // true. Two differences, both forced by the reboot:
+    // Same elevation shape as DeviceRepair.LaunchElevated: write the script,
+    // ShellExecute it with Verb=runas, and poll the status sidecar because
+    // ExitCode is unavailable once UseShellExecute is true. Two differences,
+    // both forced by the reboot:
     //   - Declined is reported separately. Process.Start raises Win32 1223 when
     //     the UAC prompt is dismissed, and that is a user decision, not a fault.
     //   - the sidecar carries a detail block after the token, so bcdedit's
@@ -1003,16 +1020,27 @@ internal static class SigningFix
                 try
                 {
                     // Cancelled at the prompt that ShellExecute itself did not
-                    // report, or a script that died before writing anything.
-                    if (p.HasExited
-                        && token.Length == 0
-                        && DateTime.UtcNow - started > TimeSpan.FromSeconds(5))
+                    // report, or a script that died part-way. The loop has
+                    // already broken out for 'ok' and 'failed', so an exited
+                    // process here has reported nothing conclusive - and
+                    // 'running' is the first thing every script writes, so a
+                    // hatch that waited for an empty token could never fire at
+                    // all and a dead pass would cost the whole RunTimeout
+                    // before the user was told anything.
+                    if (p.HasExited && DateTime.UtcNow - started > TimeSpan.FromSeconds(5))
                         break;
                 }
                 catch { /* UseShellExecute */ }
                 Thread.Sleep(150);
             }
-            if (!p.HasExited)
+            // Only a pass that did not report success is killed. 'ok' is
+            // written BEFORE shutdown.exe runs, deliberately, because Windows
+            // can tear the elevated process down the moment the restart is
+            // accepted - so the poller breaks out while the script is still
+            // asking for it. Killing the tree then, from a tray that is itself
+            // elevated, takes shutdown.exe with it and cancels the very reboot
+            // this run is about to report as Confirmed.
+            if (token != TokenOk && !p.HasExited)
             {
                 try { p.Kill(entireProcessTree: true); } catch { /* ignore */ }
             }

@@ -195,10 +195,11 @@ public class ConfigFactViewTests
 
         // The signing promise is no longer "the tray changes nothing": the tray
         // runs the whole sequence. What it promises instead is the shape of
-        // that sequence, which is the whole of AGENTS.md:76 - one confirmation
-        // listing every step, one administrator prompt, the reboot, and the
-        // undo. Each is pinned separately because dropping any one of them
-        // turns a confirmed action back into a silent one.
+        // that sequence, which is the whole of the AGENTS.md driver-signing
+        // constraint - one confirmation listing every step, one administrator
+        // prompt, the reboot, and the undo. Each is pinned separately because
+        // dropping any one of them turns a confirmed action back into a
+        // silent one.
         Assert.Contains("You decide once", testMode, StringComparison.Ordinal);
         Assert.Contains(ConfigFactView.SigningFixLabel, testMode, StringComparison.Ordinal);
         Assert.Contains("one administrator prompt", testMode, StringComparison.Ordinal);
@@ -283,7 +284,9 @@ public class ConfigFactViewTests
         Assert.Contains("Set it to Disabled", blockedBySecureBoot, StringComparison.Ordinal);
         AssertAscii(blockedBySecureBoot, allowNewline: true);
 
-        var nothing = ConfigFactView.SigningFixNothingToDoText(Plan(SigningFixState.NothingToDo));
+        // No plan goes in: a NothingToDo plan never carries a BlockedReason, so
+        // the text has only ever had one wording to give.
+        var nothing = ConfigFactView.SigningFixNothingToDoText();
         Assert.Contains("already configured", nothing, StringComparison.Ordinal);
         // The only thing its OK may do is open the undo's OWN confirmation, so
         // the one-confirmation rule survives this path as well.
@@ -297,9 +300,9 @@ public class ConfigFactViewTests
     {
         // The reference PC as measured: Secure Boot on, HVCI on, test signing
         // off. Secure Boot is firmware and bcdedit is refused while it is on,
-        // so the ONLY answer is the restart into firmware setup (AGENTS.md:76)
-        // - and the plan has to say so itself rather than leave the view to
-        // infer it.
+        // so the ONLY answer is the restart into firmware setup (AGENTS.md,
+        // "Hard product constraints": the driver-signing bullet) - and the plan
+        // has to say so itself rather than leave the view to infer it.
         var plan = SigningFix.BuildPlan(
             secureBootOn: true, hvciOn: true, testSigningOn: false, resuming: false);
 
@@ -382,6 +385,18 @@ public class ConfigFactViewTests
         Assert.Contains(Reason, failed, StringComparison.Ordinal);
         Assert.Contains("do not assume the settings moved", failed, StringComparison.Ordinal);
 
+        // A half-applied sequence - Memory integrity written off, bcdedit then
+        // refused - is exactly when the undo is the only way back, so the
+        // failure dialog has to name it rather than send her off to read
+        // bcdedit output on her own. The script's own reason still comes first.
+        Assert.Contains(ConfigFactView.SigningFixRevertLabel, failed, StringComparison.Ordinal);
+        Assert.True(
+            failed.IndexOf(Reason, StringComparison.Ordinal)
+                < failed.IndexOf(ConfigFactView.SigningFixRevertLabel, StringComparison.Ordinal));
+        Assert.True(
+            failed.IndexOf(ConfigFactView.SigningFixRevertLabel, StringComparison.Ordinal)
+                < failed.IndexOf("bcdedit /enum", StringComparison.Ordinal));
+
         // No reason is not an empty paragraph claiming the script said nothing.
         var noReason = ConfigFactView.SigningFixFailedText(null);
         Assert.DoesNotContain(
@@ -416,7 +431,7 @@ public class ConfigFactViewTests
             "Memory integrity is back on", ConfigFactView.SigningFixRevertDoneText(forward),
             StringComparison.Ordinal);
 
-        var nothing = ConfigFactView.SigningFixNothingToRevertText(Plan(SigningFixState.NothingToDo));
+        var nothing = ConfigFactView.SigningFixNothingToRevertText();
         Assert.Contains("nothing to undo", nothing, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Nothing was changed", nothing, StringComparison.Ordinal);
     }
@@ -433,8 +448,6 @@ public class ConfigFactViewTests
             {
                 var plan = new SigningFixPlan(state, steps, "Prompt body.", "A reason.");
                 AssertAscii(ConfigFactView.SigningFixBlockedText(plan), allowNewline: true);
-                AssertAscii(ConfigFactView.SigningFixNothingToDoText(plan), allowNewline: true);
-                AssertAscii(ConfigFactView.SigningFixNothingToRevertText(plan), allowNewline: true);
                 AssertAscii(ConfigFactView.SigningFixResumeText(plan), allowNewline: true);
                 AssertAscii(ConfigFactView.SigningFixFirmwareText(plan), allowNewline: true);
                 AssertAscii(ConfigFactView.SigningFixRebootingText(plan), allowNewline: true);
@@ -444,6 +457,8 @@ public class ConfigFactViewTests
 
         AssertAscii(ConfigFactView.SigningFixCancelledText(), allowNewline: true);
         AssertAscii(ConfigFactView.SigningFixFailedText(null), allowNewline: true);
+        AssertAscii(ConfigFactView.SigningFixNothingToDoText(), allowNewline: true);
+        AssertAscii(ConfigFactView.SigningFixNothingToRevertText(), allowNewline: true);
         AssertAscii(ConfigFactView.SigningFixLabel);
         AssertAscii(ConfigFactView.SigningFixRevertLabel);
     }

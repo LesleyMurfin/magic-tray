@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+using System.Buffers.Binary;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography.Pkcs;
@@ -423,7 +424,8 @@ internal static class SystemConfigChecker
     // so a detail that tells the user to run that command - or a button that
     // offers to run it - would be telling them to do something that cannot
     // work. Secure Boot is firmware, so the only honest instruction is the
-    // UEFI setup screen, and the tray must never attempt it (AGENTS.md:76).
+    // UEFI setup screen, and the tray must never attempt it (AGENTS.md, "Hard
+    // product constraints": the driver-signing bullet).
     const string SecureBootBlocksTestMode =
         "Secure Boot is on, and that stops it: Windows refuses bcdedit /set testsigning on while "
         + "Secure Boot is enabled (\"The value is protected by Secure Boot policy\"). Secure Boot "
@@ -470,20 +472,32 @@ internal static class SystemConfigChecker
                 + "wheel does not. "
             : "Windows will not load a self-signed driver while Test Mode is off. ";
 
-        // Two different endings, because under Secure Boot there is no step the
-        // tray can offer at all. Memory integrity stays a manual step in both:
-        // the tray never writes Device Guard policy.
+        // Two different endings, because Secure Boot moves the first step out
+        // of Windows: there the fix restarts this PC into the firmware setup
+        // screen instead of writing anything. Neither ending may describe
+        // Memory integrity as the user's own manual step any more - the one
+        // confirmed sequence writes the HVCI policy value itself (SigningFix,
+        // step DisableHvci), and ConfigFactView.OwnerLine says so in the same
+        // dialog, so a remedy that still promised otherwise would make one
+        // dialog contradict itself about a security setting. The by-hand route
+        // is still named, for the user who would rather do it herself.
         var remedy = secureBootOn == true
             ? secureBoot
-                + "Until that changes, Test Mode cannot be turned on here, and Magic Tray will not "
-                + "offer to try."
+                + "Until that changes, nothing inside Windows can turn Test Mode on, so what "
+                + "Fix driver signing offers on this row is the one thing that can work: after a "
+                + "confirmation that says exactly this, it restarts this PC into the firmware "
+                + "setup screen, you turn Secure Boot off there yourself, and when Windows comes "
+                + "back it asks once whether to finish the rest."
             : "Turning Test Mode on is a change to how this PC loads drivers, so Magic Tray only "
-                + "does it when you ask: the Test Mode action on this row runs bcdedit /set "
-                + "testsigning on after a confirmation that names the command, the reboot and the "
-                + "BitLocker recovery-key risk, and it is reversible with bcdedit /set testsigning "
-                + "off. Memory integrity has to be turned off by hand in Windows Security -> "
-                + "Device security -> Core isolation - Magic Tray will not change that for you - "
-                + "and the PC has to be rebooted before either takes effect.";
+                + "does it when you ask: Fix driver signing on this row runs the whole sequence "
+                + "in one administrator step, after a single confirmation that lists every part "
+                + "of it - suspend BitLocker for one restart, turn Memory integrity off, run "
+                + "bcdedit /set testsigning on, and reboot. Nothing is written until you accept "
+                + "that confirmation, and Undo the driver signing fix on the same menu puts all "
+                + "of it back. By hand it is bcdedit /set testsigning on in an administrator "
+                + "Command Prompt (reversible with bcdedit /set testsigning off) and Windows "
+                + "Security -> Device security -> Core isolation for Memory integrity, and this "
+                + "PC has to be rebooted before either takes effect.";
         return new ConfigFact(
             TestModeFactId,
             "Test Mode is off",
@@ -552,10 +566,17 @@ internal static class SystemConfigChecker
             MemoryIntegrityFactId,
             "Memory integrity is on",
             SigningSeverity(role, selfSigned, prerequisiteBlocks: false),
+            // Same correction as the Test Mode remedy: the fix writes this
+            // value itself, so the old "Magic Tray will not change it for you"
+            // would be false here too. What stays true is the narrow promise -
+            // only inside the one confirmed sequence, and put back by the undo.
             "Memory integrity (HVCI) is enabled, and Windows refuses to load a self-signed driver "
             + "while it is on. " + clause
-            + "Turn it off in Windows Security -> Device security -> Core isolation, then reboot "
-            + "this PC. Magic Tray will not change it for you.",
+            + "Fix driver signing, on the Test Mode row, turns it off for you as one step of that "
+            + "one confirmed sequence, and Undo the driver signing fix on the same menu turns it "
+            + "back on - nothing is written until you accept the confirmation that lists the "
+            + "steps. By hand it is Windows Security -> Device security -> Core isolation. Either "
+            + "way this PC has to be rebooted before the change takes effect.",
             label,
             url);
     }
@@ -1042,14 +1063,7 @@ internal static class SystemConfigChecker
             if (scenario is null)
                 return HvciState.NotConfigured;
 
-            return scenario.GetValue("Enabled") switch
-            {
-                int i => i != 0 ? HvciState.On : HvciState.Off,
-                uint u => u != 0 ? HvciState.On : HvciState.Off,
-                long l => l != 0 ? HvciState.On : HvciState.Off,
-                null => HvciState.NotConfigured,
-                _ => HvciState.Unreadable,
-            };
+            return HvciFromRegistryValue(scenario.GetValue("Enabled"));
         }
         catch (Exception ex)
         {
@@ -1057,6 +1071,27 @@ internal static class SystemConfigChecker
             return HvciState.Unreadable;
         }
     }
+
+    // What an Enabled value means, with the registry left outside. Policy, MDM
+    // and hand-edited hives all write this value, so the CLR type it comes back
+    // as is not ours to assume:
+    //
+    //   null            we looked and it is not there, the same reading a
+    //                   missing watcher file gets: NotConfigured
+    //   int/uint/long   the DWORD or QWORD the policy writes; non-zero is on,
+    //                   and 2 (enabled with UEFI lock) is on as much as 1 is
+    //   anything else   a REG_SZ or REG_BINARY Enabled is data this tray has
+    //                   never measured, so Unreadable: calling it "off" would
+    //                   print "Nothing here is blocking a self-signed driver"
+    //                   on a PC whose Memory integrity may well be on.
+    internal static HvciState HvciFromRegistryValue(object? value) => value switch
+    {
+        null => HvciState.NotConfigured,
+        int i => i != 0 ? HvciState.On : HvciState.Off,
+        uint u => u != 0 ? HvciState.On : HvciState.Off,
+        long l => l != 0 ? HvciState.On : HvciState.Off,
+        _ => HvciState.Unreadable,
+    };
 
     // What SigningFix.BuildPlan is owed: "is Memory integrity going to block a
     // self-signed driver?" Anything short of a measured Off needs the Enabled=0
@@ -1072,13 +1107,16 @@ internal static class SystemConfigChecker
     // What the fact row is owed: "is it on?" A state we looked for and did not
     // find is not on, so it can never escalate to Blocking; a state we failed
     // to read is null, and the row says so rather than claiming a measurement
-    // it never took.
-    internal static bool? ReadHvciOn() => ReadHvciConfigured() switch
+    // it never took. MemoryIntegrityFact renders that null as Advisory and
+    // SigningSeverity cannot take it to Blocking.
+    internal static bool? AsFactReading(HvciState state) => state switch
     {
         HvciState.On => true,
         HvciState.Off or HvciState.NotConfigured => false,
         _ => null,
     };
+
+    internal static bool? ReadHvciOn() => AsFactReading(ReadHvciConfigured());
 
     // HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State : UEFISecureBootEnabled
     // is published by the loader, is a plain DWORD, and reads without elevation
@@ -1313,12 +1351,51 @@ internal static class SystemConfigChecker
         return File.Exists(path) ? path : null;
     }
 
+    // What one signature on a file says about who issued it. One entry per
+    // signature ENCOUNTERED, not per signature successfully read: a nested
+    // blob that would not decode, a signer with no certificate in the message,
+    // and a nest deeper than the walk goes are all Unreadable. Dropping them
+    // silently is indistinguishable from reading them and finding them
+    // self-issued, which is exactly how the reference Apple file - a
+    // self-issued WDK signature with two CA-issued WHCP signatures nested in
+    // it - collapses to its self-issued primary alone.
+    internal enum SignerTrust
+    {
+        SelfIssued,  // subject == issuer: the file vouches for itself
+        CaIssued,    // issued by somebody else, so Windows has a chain to follow
+        Unreadable,  // a signature we encountered and did not read
+    }
+
     // Self-signed means every Authenticode signature on the file was issued by
     // itself. That is the whole test: no chain building, and no opinion about
     // WHICH certificate authority a driver came from, because a locally
     // installed root would make a chain build succeed while the kernel still
     // refuses the driver without Test Mode - so trusting a chain would be the
     // one answer we must not give.
+    //
+    //   false  one readable CA-issued signature settles it: Windows loads a
+    //          file when ANY of its signatures is trusted, whatever the ones
+    //          we could not read would have said
+    //   true   every signature was read AND every one was self-issued
+    //   null   nothing to judge (no signature at all), or a set we did not
+    //          finish reading. "We could not read it" must never be rendered
+    //          as "it is self-signed": that is the answer SigningSeverity
+    //          takes to Blocking, which tells the user to switch test signing
+    //          on and Memory integrity off.
+    internal static bool? SelfSignedVerdictFor(IReadOnlyList<SignerTrust> signers)
+    {
+        bool unreadable = false;
+        foreach (var signer in signers)
+        {
+            if (signer == SignerTrust.CaIssued)
+                return false;
+            if (signer == SignerTrust.Unreadable)
+                unreadable = true;
+        }
+
+        return signers.Count == 0 || unreadable ? null : true;
+    }
+
     static bool? SelfSignedVerdict(string path)
     {
         if (!File.Exists(path))
@@ -1328,87 +1405,173 @@ internal static class SystemConfigChecker
         if (pkcs7 is null)
             return null;
 
-        bool anySigner = false;
-        bool anyCaIssued = false;
-        CollectSignerTrust(pkcs7, 0, ref anySigner, ref anyCaIssued);
-        return anySigner ? !anyCaIssued : null;
+        return SelfSignedVerdictFor(SignerTrustIn(pkcs7));
     }
 
     // The PKCS#7 blob in the PE certificate table
     // (IMAGE_DIRECTORY_ENTRY_SECURITY, whose VirtualAddress is a file offset).
     // Authenticode writes one WIN_CERTIFICATE entry, so the first is read.
-    static byte[]? ReadCertificateTable(string path)
+    static byte[]? ReadCertificateTable(string path) =>
+        ReadCertificateTable(File.ReadAllBytes(path));
+
+    // The same parse with the file left outside. EVERY number here comes out of
+    // the image, so every offset is chosen by whoever wrote the file: the
+    // arithmetic is done in long because an e_lfanew of int.MaxValue makes
+    // pe + 24 wrap negative in int arithmetic and a bounds check that wraps
+    // with it passes, and every read is bounds-checked against the real length.
+    // A malformed image is null - never a throw, and never bytes read from
+    // somewhere else in the file.
+    internal static byte[]? ReadCertificateTable(byte[] image)
     {
-        using var file = File.OpenRead(path);
-        using var reader = new BinaryReader(file);
-
-        file.Position = 0x3C;
-        int pe = reader.ReadInt32();
-        if (pe <= 0 || pe + 24 >= file.Length)
+        if (!TryReadUInt32(image, 0x3C, out uint lfanew))
             return null;
 
-        file.Position = pe;
-        if (reader.ReadUInt32() != 0x00004550)   // "PE\0\0"
+        long pe = lfanew;
+        if (!TryReadUInt32(image, pe, out uint signature) || signature != 0x00004550)
+            return null;                                            // "PE\0\0"
+
+        if (!TryReadUInt16(image, pe + 24, out ushort magic))       // optional header
+            return null;
+        long fixedOptional = magic == 0x020B ? 112 : 96;            // PE32+ or PE32
+
+        // NumberOfRvaAndSizes, the optional header's last DWORD, is how many
+        // data directories the image actually has. The security directory is
+        // number four, so below five there is none at all and the bytes at that
+        // offset belong to something else - section headers, or whatever a
+        // hostile file put there. Parsing them anyway produces a signer set,
+        // and then signing advice, out of bytes that are not a signature.
+        if (!TryReadUInt32(image, pe + 24 + fixedOptional - 4, out uint directories)
+            || directories < 5)
             return null;
 
-        file.Position = pe + 24;                 // optional header
-        int directories = pe + 24 + (reader.ReadUInt16() == 0x20B ? 112 : 96);
-        if (directories + 4 * 8 + 8 > file.Length)
+        long security = pe + 24 + fixedOptional + 4 * 8;            // security directory
+        if (!TryReadUInt32(image, security, out uint offset)
+            || !TryReadUInt32(image, security + 4, out uint size))
+            return null;
+        if (offset == 0 || size < 8 || offset + (long)size > image.Length)
             return null;
 
-        file.Position = directories + 4 * 8;     // security directory
-        uint offset = reader.ReadUInt32();
-        uint size = reader.ReadUInt32();
-        if (offset == 0 || size < 8 || (long)offset + size > file.Length)
+        if (!TryReadUInt32(image, offset, out uint length)          // dwLength
+            || !TryReadUInt16(image, offset + 6, out ushort type))  // wCertificateType
+            return null;
+        if (type != 0x0002 || length <= 8 || length > size)         // PKCS_SIGNED_DATA
             return null;
 
-        file.Position = offset;
-        uint length = reader.ReadUInt32();
-        reader.ReadUInt16();                     // wRevision
-        if (reader.ReadUInt16() != 0x0002)       // WIN_CERT_TYPE_PKCS_SIGNED_DATA
-            return null;
-        if (length <= 8 || length > size)
-            return null;
-
-        return reader.ReadBytes((int)(length - 8));
+        return image.AsSpan((int)(offset + 8), (int)(length - 8)).ToArray();
     }
 
-    // Primary signature plus every nested one. Depth is capped because the
-    // attribute is attacker-shaped data: a file we did not build decides how
-    // deep it goes.
-    static void CollectSignerTrust(byte[] pkcs7, int depth, ref bool anySigner, ref bool anyCaIssued)
+    static bool TryReadUInt32(byte[] image, long at, out uint value)
     {
-        if (depth > 4)
+        value = 0;
+        if (at < 0 || at + 4 > image.Length)
+            return false;
+        value = BinaryPrimitives.ReadUInt32LittleEndian(image.AsSpan((int)at));
+        return true;
+    }
+
+    static bool TryReadUInt16(byte[] image, long at, out ushort value)
+    {
+        value = 0;
+        if (at < 0 || at + 2 > image.Length)
+            return false;
+        value = BinaryPrimitives.ReadUInt16LittleEndian(image.AsSpan((int)at));
+        return true;
+    }
+
+    // The primary signature plus every nested one, each as its own entry. Never
+    // throws: the blob is attacker-shaped data, and the caller treats a read
+    // that failed as no evidence rather than as a fault.
+    internal static IReadOnlyList<SignerTrust> SignerTrustIn(byte[] pkcs7)
+    {
+        var signers = new List<SignerTrust>(3);
+        try
+        {
+            CollectSignerTrust(pkcs7, 0, signers);
+        }
+        catch (Exception ex)
+        {
+            // The walk stopped partway, so whatever is already in the list is
+            // an incomplete reading and has to say so.
+            Logger.Log($"SYSTEM_CONFIG_SIGNATURE_WALK_FAILED err={ex.Message}");
+            signers.Add(SignerTrust.Unreadable);
+        }
+
+        return signers;
+    }
+
+    // Depth is capped because the nested-signature attribute is attacker-shaped
+    // data: a file we did not build decides how deep it goes.
+    const int MaxSignatureNesting = 4;
+
+    // Breadth is the file's to choose as well - one signature can carry any
+    // number of signers, and each signer any number of nested blobs - so the
+    // collected set is capped too, well above the three entries the reference
+    // file produces. Stopping at the cap is a set we did not finish reading,
+    // which is exactly what Unreadable means, and one entry says it: the list
+    // never grows past the cap, however wide the file is.
+    const int MaxSigners = 64;
+
+    static bool Saturated(List<SignerTrust> signers)
+    {
+        if (signers.Count < MaxSigners)
+            return false;
+        if (signers[^1] != SignerTrust.Unreadable)
+            signers.Add(SignerTrust.Unreadable);
+        return true;
+    }
+
+    static void CollectSignerTrust(byte[] pkcs7, int depth, List<SignerTrust> signers)
+    {
+        if (Saturated(signers))
             return;
 
-        var cms = new SignedCms();
+        int before = signers.Count;
+
+        if (depth <= MaxSignatureNesting && TryDecodeSignature(pkcs7, depth, out var cms))
+        {
+            foreach (var signer in cms.SignerInfos)
+            {
+                if (Saturated(signers))
+                    return;
+
+                var cert = signer.Certificate;
+                signers.Add(cert is null
+                    ? SignerTrust.Unreadable
+                    : string.Equals(cert.Subject, cert.Issuer, StringComparison.Ordinal)
+                        ? SignerTrust.SelfIssued
+                        : SignerTrust.CaIssued);
+
+                foreach (var attribute in signer.UnsignedAttributes)
+                {
+                    if (attribute.Oid.Value != NestedSignatureOid)
+                        continue;
+                    foreach (var value in attribute.Values)
+                        CollectSignerTrust(value.RawData, depth + 1, signers);
+                }
+            }
+        }
+
+        // A blob handed to us as a signature that yielded no entry at all - it
+        // would not decode, it carried no signer, or the nest was deeper than
+        // the cap - is one signature we could not read. Adding nothing here is
+        // the defect: an empty set means "no signature on this file", and the
+        // verdict reads that as nothing to judge instead of a truncated read.
+        if (signers.Count == before)
+            signers.Add(SignerTrust.Unreadable);
+    }
+
+    static bool TryDecodeSignature(byte[] pkcs7, int depth, out SignedCms cms)
+    {
+        cms = new SignedCms();
         try
         {
             cms.Decode(pkcs7);
+            return true;
         }
         catch (Exception ex)
         {
             Logger.Log($"SYSTEM_CONFIG_SIGNATURE_DECODE_FAILED depth={depth} err={ex.Message}");
-            return;
-        }
-
-        foreach (var signer in cms.SignerInfos)
-        {
-            var cert = signer.Certificate;
-            if (cert is not null)
-            {
-                anySigner = true;
-                if (!string.Equals(cert.Subject, cert.Issuer, StringComparison.Ordinal))
-                    anyCaIssued = true;
-            }
-
-            foreach (var attribute in signer.UnsignedAttributes)
-            {
-                if (attribute.Oid.Value != NestedSignatureOid)
-                    continue;
-                foreach (var value in attribute.Values)
-                    CollectSignerTrust(value.RawData, depth + 1, ref anySigner, ref anyCaIssued);
-            }
+            return false;
         }
     }
 

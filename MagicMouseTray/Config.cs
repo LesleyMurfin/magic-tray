@@ -30,16 +30,29 @@ internal sealed class Config
     // tray label; the app never contacts GitHub to confirm the star.
     internal bool StarClicked { get; private set; } = false;
     // "A driver-signing fix is half-done on this PC." Written before the
-    // elevated pass that ends in a restart (SigningFix.RunAsync) and read once
-    // at startup, so the tray can offer to finish the job after the trip to the
-    // firmware setup screen that AGENTS.md:76 describes - Secure Boot cannot be
-    // turned off from Windows, so the fix is necessarily split across a reboot.
+    // elevated pass that ends in a restart (TrayApp.SetPendingSigningFix, the
+    // one writer) and read once at startup, so the tray can offer to finish the
+    // job after the trip to the firmware setup screen that the driver-signing
+    // bullet under AGENTS.md "Hard product constraints" describes - Secure Boot
+    // cannot be turned off from Windows, so the fix is necessarily split across
+    // a reboot.
     // Cleared when the fix completes, when the revert runs, and when the user
     // declines to continue. It is a marker and not a queue: it says only that a
     // fix was started, never which steps are left - SigningFix.BuildPlan works
     // that out from fresh readings, so a stale marker can at worst produce one
     // "nothing to do" answer.
     internal bool SigningFixPending { get; private set; } = false;
+    // "THIS app is the one that turned Memory integrity off here." Written at
+    // the moment the user accepts a plan whose steps include DisableHvci on a
+    // PC that measured HVCI On, and cleared when the undo runs. It is the only
+    // evidence the undo has that putting Memory integrity back is a restore
+    // rather than a change the user never asked for: a PC that never
+    // configured it (no scenario key at all - the common OEM state) and a PC
+    // whose owner turned it off herself both read as "not on" afterwards and
+    // are indistinguishable from a PC this fix touched. A forward run never
+    // writes false, because a second fix pass over a PC this app already
+    // turned off would otherwise erase the record of the first.
+    internal bool SigningFixTurnedHvciOff { get; private set; } = false;
     // Lasting 0323 radio: kmdf | pathA | stock. PathA survives Mode A (no Apple LowerFilters).
     internal const string Driver0323Kmdf = "kmdf";
     internal const string Driver0323PathA = "pathA";
@@ -84,6 +97,8 @@ internal sealed class Config
                     cfg.StarClicked = sc;
                 else if (key == "signing_fix_pending" && bool.TryParse(val, out bool sfp))
                     cfg.SigningFixPending = sfp;
+                else if (key == "signing_fix_turned_hvci_off" && bool.TryParse(val, out bool sfh))
+                    cfg.SigningFixTurnedHvciOff = sfh;
                 else if (key == "driver_0323")
                 {
                     var choice = ParseDriver0323(val);
@@ -164,16 +179,25 @@ internal sealed class Config
     }
 
     // Same shape as SetStarClicked above, including the no-change early exit:
-    // the marker is written from SigningFix.RunAsync on a thread-pool thread
-    // moments before the PC restarts, and rewriting the whole ini for a value
-    // that is already on disk would be one more chance to be interrupted
-    // mid-write for nothing.
+    // the marker is written moments before the PC restarts, and rewriting the
+    // whole ini for a value that is already on disk would be one more chance to
+    // be interrupted mid-write for nothing.
     internal void SetSigningFixPending(bool value)
     {
         if (SigningFixPending == value) return;
         SigningFixPending = value;
         Persist();
         Logger.Log($"CONFIG signing_fix_pending={value.ToString().ToLower()}");
+    }
+
+    // Same shape and the same reason for the early exit as SetSigningFixPending
+    // above: it is written on the way to a restart.
+    internal void SetSigningFixTurnedHvciOff(bool value)
+    {
+        if (SigningFixTurnedHvciOff == value) return;
+        SigningFixTurnedHvciOff = value;
+        Persist();
+        Logger.Log($"CONFIG signing_fix_turned_hvci_off={value.ToString().ToLower()}");
     }
 
     internal void SetDriver0323(string value)
@@ -212,7 +236,8 @@ internal sealed class Config
                 $"enable_third_party={EnableThirdParty.ToString().ToLower()}",
                 $"update_check={UpdateCheck.ToString().ToLower()}",
                 $"star_clicked={StarClicked.ToString().ToLower()}",
-                $"signing_fix_pending={SigningFixPending.ToString().ToLower()}"
+                $"signing_fix_pending={SigningFixPending.ToString().ToLower()}",
+                $"signing_fix_turned_hvci_off={SigningFixTurnedHvciOff.ToString().ToLower()}"
             };
             if (!string.IsNullOrEmpty(Driver0323))
                 lines.Add($"driver_0323={Driver0323}");

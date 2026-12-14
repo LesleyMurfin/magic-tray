@@ -27,8 +27,9 @@ namespace MagicMouseTray.Tests;
 // twice - plus the exact command order the elevated pass will use, and the
 // nonce validation on the two file names that cross the elevation boundary.
 //
-// The physics this file keeps honest (AGENTS.md:76): Secure Boot cannot be
-// turned off from Windows. There is no API and no command - bcdedit refuses the
+// The physics this file keeps honest (AGENTS.md, "Hard product constraints":
+// the driver-signing bullet): Secure Boot cannot be turned off from Windows.
+// There is no API and no command - bcdedit refuses the
 // testsigning write while it is on - so a Secure Boot PC gets the firmware trip
 // and NOTHING else in that pass, and the rest of the fix arrives on the resume
 // pass after the user has flipped it in firmware.
@@ -70,11 +71,15 @@ public class SigningFixTests
                         yield return SigningFix.BuildPlan(secureBoot, hvci, testSigning, resuming);
     }
 
+    // fixTurnedHvciOff is a reading of this app's own record rather than of the
+    // PC, so it is a plain bool and both values are covered here: the undo puts
+    // Memory integrity back only on the PCs this app turned it off on.
     static IEnumerable<SigningFixPlan> RevertPlans()
     {
         foreach (var testSigning in TriStates)
             foreach (var hvci in TriStates)
-                yield return SigningFix.BuildRevertPlan(testSigning, hvci);
+                foreach (var turnedOff in new[] { false, true })
+                    yield return SigningFix.BuildRevertPlan(testSigning, hvci, turnedOff);
     }
 
     static IEnumerable<SigningFixPlan> AllPlans()
@@ -254,7 +259,8 @@ public class SigningFixTests
                  {
                      SigningFix.BuildPlan(false, false, true, false),
                      SigningFix.BuildPlan(true, true, false, resuming: true),
-                     SigningFix.BuildRevertPlan(testSigningOn: false, hvciOn: true),
+                     SigningFix.BuildRevertPlan(
+                         testSigningOn: false, hvciOn: true, fixTurnedHvciOff: true),
                  })
         {
             Assert.Empty(plan.Steps);
@@ -288,9 +294,23 @@ public class SigningFixTests
             Assert.Contains("bcdedit /set testsigning off", plan.Prompt, StringComparison.Ordinal);
             Assert.Contains("Enabled = 1", plan.Prompt, StringComparison.Ordinal);
 
-            // What Test Mode costs: the watermark and the unchecked drivers.
-            Assert.Contains("watermark", plan.Prompt, StringComparison.Ordinal);
-            Assert.Contains("Microsoft has not checked", plan.Prompt, StringComparison.Ordinal);
+            // What Test Mode costs: the watermark and the unchecked drivers -
+            // claimed only by a plan that actually turns Test Mode on. The
+            // firmware pass is the suspend and the trip and nothing else, and a
+            // PC that already has Test Mode on is not being changed either, so
+            // on both of those the claim would describe a change that is not
+            // going to happen on this pass.
+            if (plan.Steps.Contains(SigningStep.EnableTestSigning))
+            {
+                Assert.Contains("watermark", plan.Prompt, StringComparison.Ordinal);
+                Assert.Contains("Microsoft has not checked", plan.Prompt, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.DoesNotContain("watermark", plan.Prompt, StringComparison.Ordinal);
+                Assert.DoesNotContain(
+                    "Microsoft has not checked", plan.Prompt, StringComparison.Ordinal);
+            }
         }
     }
 
@@ -333,8 +353,17 @@ public class SigningFixTests
         Assert.Contains("finish the job", plan.Prompt, StringComparison.Ordinal);
 
         // And that it lowers boot security for as long as it stays off - the
-        // same honesty SystemConfigChecker.cs:475-478 requires of the fact row.
+        // same honesty SystemConfigChecker's Test Mode fact requires of the
+        // fact row.
         Assert.Contains("lowers this PC's boot security", plan.Prompt, StringComparison.Ordinal);
+
+        // What this pass does NOT do. Its steps are the suspend and the trip:
+        // Test Mode is never turned on here, so the watermark and the unchecked
+        // drivers belong to the pass after the firmware screen, and the dialog
+        // has to say that the tray comes back to ask before it changes them.
+        Assert.DoesNotContain("watermark", plan.Prompt, StringComparison.Ordinal);
+        Assert.Contains("NOT changed on this pass", plan.Prompt, StringComparison.Ordinal);
+        Assert.Contains("asks you once more", plan.Prompt, StringComparison.Ordinal);
     }
 
     // The owner's complaint about the first version of this text was that the
@@ -540,7 +569,8 @@ public class SigningFixTests
     [Fact]
     public void TheRevertPutsEverythingBackInOneOrderedPass()
     {
-        var plan = SigningFix.BuildRevertPlan(testSigningOn: true, hvciOn: false);
+        var plan = SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: false, fixTurnedHvciOff: true);
 
         Assert.Equal(SigningFixState.Ready, plan.State);
         Assert.Equal(
@@ -563,12 +593,15 @@ public class SigningFixTests
     }
 
     [Fact]
-    public void TheRevertWithNothingKnownStillPutsBothSettingsBack()
+    public void TheRevertWithNothingKnownStillPutsBackWhatThisAppTurnedOff()
     {
-        // Leaving Test Mode on or Memory integrity off because a reading failed
-        // is the outcome that actually costs the user something, and both
-        // writes are no-ops on a PC that is already back.
-        var plan = SigningFix.BuildRevertPlan(testSigningOn: null, hvciOn: null);
+        // Leaving Test Mode on because a reading failed is the outcome that
+        // actually costs the user something, and the write is a no-op on a PC
+        // that is already back. Memory integrity comes back too here, but only
+        // because this app's own record says this app is why it is off: that
+        // record is evidence a failed reading cannot contradict.
+        var plan = SigningFix.BuildRevertPlan(
+            testSigningOn: null, hvciOn: null, fixTurnedHvciOff: true);
 
         Assert.Equal(
             new[]
@@ -581,6 +614,48 @@ public class SigningFixTests
             plan.Steps);
     }
 
+    // The undo may only put back what THIS app took away. The HVCI write goes
+    // through New-Item -Force, which CREATES the scenario key when it is not
+    // there, so an undo that wrote Enabled = 1 on an unreadable or unconfigured
+    // reading would turn Memory integrity ON for the first time on a PC that
+    // never had it - an OEM PC with no scenario key, or one whose owner turned
+    // it off herself - while the dialog called that putting things back.
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    public void TheRevertNeverTurnsMemoryIntegrityOnWhenThisAppDidNotTurnItOff(bool? hvciOn)
+    {
+        var plan = SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: hvciOn, fixTurnedHvciOff: false);
+
+        Assert.DoesNotContain(SigningStep.EnableHvci, plan.Steps);
+        Assert.Equal(
+            new[]
+            {
+                SigningStep.SuspendBitLocker,
+                SigningStep.DisableTestSigning,
+                SigningStep.Reboot,
+            },
+            plan.Steps);
+
+        // With the record, the same reading is restored: that is the PC this
+        // app really did change.
+        var recorded = SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: hvciOn, fixTurnedHvciOff: true);
+        Assert.Contains(SigningStep.EnableHvci, recorded.Steps);
+    }
+
+    // Measured ON beats the record: whatever this app wrote, Memory integrity
+    // is on now, so there is nothing to put back.
+    [Fact]
+    public void TheRevertLeavesMemoryIntegrityAloneWhenItIsAlreadyOn()
+    {
+        var plan = SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: true, fixTurnedHvciOff: true);
+
+        Assert.DoesNotContain(SigningStep.EnableHvci, plan.Steps);
+    }
+
     [Fact]
     public void TheRevertIsNeverBlockedBySecureBoot()
     {
@@ -588,7 +663,8 @@ public class SigningFixTests
         // demands is available on every PC - including one whose forward fix is
         // Unavailable. BuildRevertPlan is not even given the Secure Boot
         // reading, which is how that is guaranteed.
-        var plan = SigningFix.BuildRevertPlan(testSigningOn: true, hvciOn: false);
+        var plan = SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: false, fixTurnedHvciOff: true);
 
         Assert.Equal(SigningFixState.Ready, plan.State);
         Assert.Null(plan.BlockedReason);
@@ -597,7 +673,8 @@ public class SigningFixTests
     [Fact]
     public void AlreadyRevertedPcIsNothingToUndo()
     {
-        var plan = SigningFix.BuildRevertPlan(testSigningOn: false, hvciOn: true);
+        var plan = SigningFix.BuildRevertPlan(
+            testSigningOn: false, hvciOn: true, fixTurnedHvciOff: true);
 
         Assert.Equal(SigningFixState.NothingToDo, plan.State);
         Assert.Empty(plan.Steps);
@@ -660,6 +737,91 @@ public class SigningFixTests
             $"abort={abort} hvci={hvci} bcdedit={bcdedit}");
     }
 
+    // The same hard stop one step further in. Memory integrity is written
+    // before bcdedit, and a PC that cannot turn it off will not load the driver
+    // even in Test Mode - so finishing the run would be finishing a fix that
+    // does not work, with the boot configuration rewritten for nothing.
+    [Fact]
+    public void TheScriptGivesUpOnAFailedMemoryIntegrityWriteBeforeTheBcdeditWrite()
+    {
+        var plan = SigningFix.BuildPlan(false, true, false, resuming: false);
+        var script = SigningFix.BuildScript(plan, nonce: 1);
+
+        var write = script.IndexOf("-Name Enabled -Value 0", StringComparison.Ordinal);
+        Assert.True(write >= 0, "the script never turns Memory integrity off");
+
+        // "function Fail(" has no space, so "Fail (" is a call and not the
+        // definition in the script header.
+        var abort = script.IndexOf("Fail (", write, StringComparison.Ordinal);
+        Assert.True(abort > write, $"the write at {write} has no branch that gives up");
+
+        var bcdedit = script.IndexOf("bcdedit.exe", StringComparison.Ordinal);
+        Assert.True(bcdedit > abort, $"abort={abort} bcdedit={bcdedit}");
+    }
+
+    // The suspend is -rebootcount 1, which only clears on a real restart, and
+    // no failure branch ever reaches the restart. So Fail has to put protection
+    // back - except once a boot-configuration write has landed, where
+    // re-sealing the TPM against measurements the next boot no longer matches
+    // is the recovery prompt the suspend exists to avoid. Pinned as the shape
+    // of that decision, not as its wording.
+    [Fact]
+    public void AFailedRunPutsBitLockerBackOnlyWhileNoBootSettingHasChanged()
+    {
+        var plan = SigningFix.BuildPlan(false, true, false, resuming: false);
+        var script = SigningFix.BuildScript(plan, nonce: 1);
+
+        var suspended = script.IndexOf("if ($bitlockerSuspended)", StringComparison.Ordinal);
+        Assert.True(suspended >= 0, "Fail does not look at whether the suspend happened");
+
+        var changed = script.IndexOf("if ($bootConfigChanged)", suspended, StringComparison.Ordinal);
+        var reEnable = script.IndexOf(
+            "manage-bde.exe -protectors -enable", suspended, StringComparison.Ordinal);
+        Assert.True(changed > suspended && reEnable > changed,
+            $"suspended={suspended} changed={changed} re-enable={reEnable}");
+
+        // The exact command the user can run by hand, since a failed re-enable
+        // leaves them holding it.
+        Assert.Contains("manage-bde -protectors -enable", script, StringComparison.Ordinal);
+        Assert.Contains("Restart this PC to put BitLocker protection back", script,
+            StringComparison.Ordinal);
+
+        // And the two flags Fail reads are actually set by the steps that earn
+        // them: the suspend, and the bcdedit write.
+        var setSuspended = script.IndexOf("$bitlockerSuspended = $true", StringComparison.Ordinal);
+        var setChanged = script.IndexOf("$bootConfigChanged = $true", StringComparison.Ordinal);
+        var bcdedit = script.IndexOf("bcdedit.exe", StringComparison.Ordinal);
+        Assert.True(setSuspended > reEnable, "nothing ever records that the suspend happened");
+        Assert.True(setChanged > bcdedit, "nothing ever records that boot settings changed");
+    }
+
+    // Six substitutions carry the whole status protocol - the two file-name
+    // segments, the registry key, and the three tokens the poller matches on -
+    // so a placeholder that survives into the script is a run that can only
+    // ever time out.
+    [Fact]
+    public void EveryGeneratedScriptSubstitutesEveryPlaceholder()
+    {
+        foreach (var plan in AllPlans())
+        {
+            if (plan.Steps.Count == 0)
+                continue;
+            var script = SigningFix.BuildScript(plan, nonce: 7);
+
+            var left = System.Text.RegularExpressions.Regex.Match(script, "__[A-Za-z0-9]+__");
+            Assert.False(left.Success, $"{plan.State}: {left.Value} was never substituted");
+
+            // The values that had to land, named rather than counted.
+            Assert.Contains("$nonce = '7'", script, StringComparison.Ordinal);
+            Assert.Contains(
+                @"$hvciKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity'",
+                script, StringComparison.Ordinal);
+            Assert.Contains("Write-Status 'running' ''", script, StringComparison.Ordinal);
+            Assert.Contains("Write-Status 'failed' $detail", script, StringComparison.Ordinal);
+            Assert.Contains("Write-Status 'ok'", script, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void TheFirmwareScriptAsksForTheFirmwareRestartAndTouchesNoPolicy()
     {
@@ -675,7 +837,8 @@ public class SigningFixTests
     [Fact]
     public void TheRevertScriptSuspendsFirstAndThenPutsTheValuesBack()
     {
-        var plan = SigningFix.BuildRevertPlan(testSigningOn: true, hvciOn: false);
+        var plan = SigningFix.BuildRevertPlan(
+            testSigningOn: true, hvciOn: false, fixTurnedHvciOff: true);
         var script = SigningFix.BuildScript(plan, nonce: 1);
 
         var suspend = script.IndexOf("manage-bde.exe -protectors -disable", StringComparison.Ordinal);

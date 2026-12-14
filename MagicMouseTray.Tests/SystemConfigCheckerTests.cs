@@ -915,24 +915,69 @@ public class SystemConfigCheckerTests
     }
 
     [Fact]
-    public void TestModeOffDetail_StillSaysMemoryIntegrityIsTheUsersJob()
+    public void TestModeOffDetail_DescribesTheOneConfirmedSequence_AndContradictsNoOwnerLine()
     {
-        // AGENTS.md:76 moved Test Mode behind a confirmed, user-initiated
-        // action but left HVCI a manual step, and the detail has to keep
-        // saying so or the user waits for a button that will never exist.
+        // The fix writes the HVCI policy value itself (AGENTS.md, "Hard product
+        // constraints": the driver-signing bullet), so the detail may no longer
+        // call Memory integrity a step Magic Tray will not take. DialogText
+        // prints this Detail and ConfigFactView.OwnerLine one after the other,
+        // so the old promise would make one dialog contradict itself about a
+        // security setting - that is what this test exists to stop.
         var facts = SystemConfigChecker.Evaluate(
             DeviceKind.MagicMouseV3, "0323", DriverStatus.PatchedKmdf,
             Readings(testSigning: false, hvci: true, package: true, watcher: HealthyWatcher,
                 selfSigned: true));
 
         var testMode = Fact(facts, SystemConfigChecker.TestModeFactId)!;
-        Assert.Contains("Core isolation", testMode.Detail, StringComparison.Ordinal);
-        Assert.Contains("Magic Tray will not change that for you", testMode.Detail,
-            StringComparison.Ordinal);
+        var memoryIntegrity = Fact(facts, SystemConfigChecker.MemoryIntegrityFactId)!;
 
-        // And the confirmation promises stay in the row that offers the action.
+        foreach (var detail in new[] { testMode.Detail, memoryIntegrity.Detail })
+        {
+            // Named, not paraphrased: the row's own action and its undo are
+            // what the user is being pointed at, so the labels have to match
+            // the menu she is reading them next to.
+            Assert.Contains(ConfigFactView.SigningFixLabel, detail, StringComparison.Ordinal);
+            Assert.Contains(ConfigFactView.SigningFixRevertLabel, detail, StringComparison.Ordinal);
+            // The by-hand route stays for the user who prefers it.
+            Assert.Contains("Core isolation", detail, StringComparison.Ordinal);
+            // The promises that may never come back.
+            Assert.DoesNotContain("Magic Tray will not change that for you", detail,
+                StringComparison.Ordinal);
+            Assert.DoesNotContain("Magic Tray will not change it for you", detail,
+                StringComparison.Ordinal);
+            Assert.DoesNotContain("has to be turned off by hand", detail, StringComparison.Ordinal);
+        }
+
+        // And the confirmation promises stay in the row that offers the action:
+        // every step is listed, nothing runs before the answer, and the reboot
+        // is part of what she is agreeing to.
         Assert.Contains("reboot", testMode.Detail, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("BitLocker", testMode.Detail, StringComparison.Ordinal);
-        Assert.Contains("bcdedit /set testsigning off", testMode.Detail, StringComparison.Ordinal);
+        Assert.Contains("bcdedit /set testsigning on", testMode.Detail, StringComparison.Ordinal);
+        Assert.Contains("Nothing is written until you accept", testMode.Detail,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TestModeOffUnderSecureBoot_OffersTheFirmwareTripInsteadOfRefusing()
+    {
+        // Clicking the fix on this row goes straight to the firmware-trip
+        // confirmation, so the detail may not say the tray will not offer to
+        // try. What stays absolute is that no program writes the Secure Boot
+        // setting: the trip is a restart into the firmware screen, nothing more.
+        var facts = SystemConfigChecker.Evaluate(
+            DeviceKind.MagicMouseV3, "0323", DriverStatus.PatchedKmdf,
+            Readings(testSigning: false, hvci: true, package: true, watcher: HealthyWatcher,
+                selfSigned: true, secureBoot: true));
+
+        var testMode = Fact(facts, SystemConfigChecker.TestModeFactId)!;
+        Assert.DoesNotContain("will not offer to try", testMode.Detail, StringComparison.Ordinal);
+        Assert.Contains(ConfigFactView.SigningFixLabel, testMode.Detail, StringComparison.Ordinal);
+        Assert.Contains("firmware setup screen", testMode.Detail, StringComparison.Ordinal);
+        Assert.Contains("turn Secure Boot off there yourself", testMode.Detail,
+            StringComparison.Ordinal);
+        // The firmware promise the tray may never walk back.
+        Assert.Contains("Magic Tray will never touch it", testMode.Detail,
+            StringComparison.Ordinal);
     }
 }

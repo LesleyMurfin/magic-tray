@@ -47,12 +47,19 @@ internal static class TrayMenu
     internal const string RepositoryLabel = "Repository";
     internal const string ReportBugLabel = "Report a bug";
     internal const string RequestFeatureLabel = "Request a feature";
-    // Root-level, not inside Help: a star ask nobody finds is a star ask nobody acts on.
+    // Grouped under one "Show your support" submenu next to Help/Documentation:
+    // the two zero-cost asks live together where someone looking for them
+    // looks, instead of one bare row competing with the device actions.
     // GitHub has no URL that stars a repo, and Magic Tray holds no GitHub
     // credentials, so the click opens the repo and the user presses Star there.
     // The flip records that they took the trip, not that GitHub recorded a star.
+    internal const string SupportMenuLabel = "Show your support";
     internal const string StarOnGitHubLabel = "★ Star on GitHub";
     internal const string StarThanksLabel = "★ Thanks for the support!";
+    internal const string WebsiteLabel = "Website";
+    // The canonical origin the site declares for itself (docs/CNAME and the
+    // rel=canonical in docs/index.html). Any other spelling of it redirects.
+    internal const string SiteUrl = "https://magictray.app/";
     internal const string ReportBugConfirm =
         "Magic Tray will collect version, driver badges, battery readings, and the last log lines (Bluetooth MAC redacted), copy them, and open a GitHub issue draft. You submit it while logged in.\n\nContinue?";
     internal const string RequestFeatureConfirm =
@@ -167,7 +174,7 @@ internal static class TrayMenu
 
         var sb = new System.Text.StringBuilder(text);
         sb.Append("\n\n").Append(DriverAdviceView.OptionsHeader());
-        foreach (var row in DriverAdviceView.OptionRows(kind, pid))
+        foreach (var row in DriverAdviceView.OptionRows(kind, pid, sdp))
             sb.Append("\n\n").Append(row);
         return sb.ToString();
     }
@@ -222,7 +229,7 @@ internal static class TrayMenu
     // The devices whose driver story is Windows' own: a keyboard, a trackpad,
     // anything that is not one of this app's mice. They get no Driver submenu
     // and no DriverStatus worth showing - DriverHealthChecker deliberately
-    // skips them (DriverHealthChecker.cs:406, 494-498), and Classify would
+    // skips them (DriverHealthChecker.cs:449, 537), and Classify would
     // call a Magic Keyboard an "unknown Apple mouse" if it did not - so the
     // driver they are actually on has to be READ instead
     // (StockDriverReader.ForPid).
@@ -263,11 +270,15 @@ internal static class TrayMenu
     // what an unpatched SDP record produces - and it is the ONLY value that
     // opens this offer.
     //
-    // That single term is also why no SdpPatchState is needed here: a keyboard
-    // whose patch reads Applied and whose percent reads 0..100 cannot be -2,
-    // so a working device can never be offered a fix for a problem it does not
-    // have. Adding "and the patch is not applied" would be an unreachable
-    // clause pretending to be a guard.
+    // -2 is NOT the same statement as "the patch is not applied", and issue
+    // #162 is the proof: the patch went into the registry, hidbth had not yet
+    // re-read CachedServices (it only does that when the radio cycles), so the
+    // percent stayed -2 on a keyboard whose record already carried the insert.
+    // The item therefore stays offered in that state - the user's question is
+    // "why is there still no percent?" and the answer has to be reachable -
+    // and the read-back guard lives one layer down, in
+    // DriverInstaller.OfferKeyboardSdpPatch, where an Applied record turns the
+    // click into "already applied, cycle Bluetooth" instead of a second run.
     internal static bool ShowFixKeyboard(DeviceKind kind, int pct) =>
         kind == DeviceKind.MagicKeyboard && pct == -2;
 
@@ -352,7 +363,8 @@ internal static class TrayMenu
 
     // A ConfigFact names a page or a script that already ships in a package;
     // the tray opens documentation and never launches anything, so only an
-    // http(s) target earns an OK-opens-it dialog (SystemConfigChecker.cs:16-18).
+    // http(s) target earns an OK-opens-it dialog (the read-only contract in
+    // SystemConfigChecker's file header).
     internal static bool IsHelpUrl(string? target) =>
         !string.IsNullOrEmpty(target)
         && (target.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
@@ -401,8 +413,9 @@ internal static class TrayMenu
     // problems with three fixes: Secure Boot, Memory integrity and test signing
     // are the successive gates Windows puts in front of the same self-signed
     // driver, and SigningFix.BuildPlan decides which of them this PC actually
-    // needs (AGENTS.md:76). Keyed off the fact id, never off a Title, so a
-    // reworded reading cannot silently drop a row out of the fix.
+    // needs (AGENTS.md "Hard product constraints": the driver-signing bullet).
+    // Keyed off the fact id, never off a Title, so a reworded reading cannot
+    // silently drop a row out of the fix.
     internal static bool IsSigningFact(string id) =>
         string.Equals(id, SystemConfigChecker.TestModeFactId, StringComparison.Ordinal)
         || string.Equals(id, SystemConfigChecker.MemoryIntegrityFactId, StringComparison.Ordinal)
@@ -420,6 +433,25 @@ internal static class TrayMenu
         }
         return false;
     }
+
+    // Is this PC in a state the fix produces and the undo can take back? Test
+    // signing on is self-evident: nothing but this fix turns it on here, and
+    // leaving it on is the security change the user is owed a way out of.
+    //
+    // Memory integrity measured Off is only ours if we wrote it. A PC whose
+    // owner turned it off herself, and the far commoner PC that never
+    // configured it at all, read the same afterwards, and offering either an
+    // undo would promise to "restore" a state the PC was never in - hence the
+    // flag, which is this app's own record and not a reading. The clause
+    // exists for the half-applied PC: the elevated script wrote HVCI
+    // Enabled=0 and bcdedit was then refused, leaving Memory integrity off,
+    // test signing still off and no route back but regedit. The flag is
+    // written when the user accepts the plan, before any of it runs, so that
+    // PC is exactly the one it still catches.
+    internal static bool SigningRevertHasWork(
+        bool? testSigningOn, SystemConfigChecker.HvciState? hvciState, bool fixTurnedHvciOff) =>
+        testSigningOn == true
+        || (hvciState == SystemConfigChecker.HvciState.Off && fixTurnedHvciOff);
 
     internal static IReadOnlyList<ConfigFact> MergeConfigFacts(
         IEnumerable<IReadOnlyList<ConfigFact>> perDevice)
@@ -494,6 +526,213 @@ internal static class TrayMenu
             or DriverStatus.StockKmdf;
     }
 
+    // The third source of device rows, after the poll and the health sweep.
+    //
+    // A device the user stopped in Windows loses both of the sources above.
+    // The poll (DeviceRegistry.Discover) walks live HID interfaces and an
+    // administratively disabled devnode has none, so nothing is enumerated
+    // and nothing is read. ShouldShowHealthRow cannot cover the gap either:
+    // the health sweep parses BTHENUM with skipNonScroll:true and drops every
+    // keyboard and trackpad PID on purpose, because those devices must never
+    // feed a mouse driver status. So the row disappeared together with the
+    // only in-app "Start this device in Windows", and the user had to open
+    // Device Manager to undo a click they made in this app.
+    //
+    // The evidence this row is drawn from is the pair nobody was asking: the
+    // BTHENUM instance key is still in the registry while the device is
+    // stopped (DeviceSnapshot.BthenumLiveCount counts those keys), and the
+    // PID is in this app's own catalog. No devnode means there is nothing to
+    // start, and a PID the catalog cannot name is not ours to name either.
+
+    // What such a row says about the battery: nothing. -1 is BatteryLabel's
+    // "No reading", and since nothing is polling this device, the last
+    // percent it ever reported is history rather than a fact about now.
+    internal const int OfflineRowPct = -1;
+
+    // The catalog's own name for a bare PID, or null for a PID this app ships
+    // no support for. Production reads the name and the kind together through
+    // TryCatalogEntry (OfflineRows); this one-value form exists for the
+    // catalog-coverage test that walks every PID the health sweep skips.
+    internal static string? CatalogName(string? pid) =>
+        TryCatalogEntry(pid, out var name, out _) ? name : null;
+
+    // The catalog row behind a bare PID: the name this app shows for it, and
+    // the kind that name resolves to. Both come out of the same table entry,
+    // so a row cannot describe one device and behave as another - and
+    // KindForNameTests pins DeviceCapability.KindForName to these same two
+    // tables, so the name and the kind here agree with it by construction.
+    static bool TryCatalogEntry(string? pid, out string name, out DeviceKind kind)
+    {
+        if (!string.IsNullOrEmpty(pid))
+        {
+            foreach (var m in MouseBatteryDevice.KnownMice)
+            {
+                if (PidTailEq(m.PidPattern, pid))
+                {
+                    name = m.DisplayName;
+                    kind = m.Kind;
+                    return true;
+                }
+            }
+            foreach (var k in KeyboardBatteryDevice.KnownKeyboards)
+            {
+                if (PidTailEq(k.PidPattern, pid))
+                {
+                    name = k.DisplayName;
+                    kind = DeviceKind.MagicKeyboard;
+                    return true;
+                }
+            }
+        }
+        name = "";
+        kind = default;
+        return false;
+    }
+
+    // The four-hex tail of a catalog pattern ("PID&0239", "PID_0239") against
+    // a bare PID, which is the form registry keys and tray rows both use.
+    // Registry keys spell it upper case and poll results do not, so the match
+    // is case-insensitive. Not EndsWith: a shorter string would match every
+    // PID that happens to end in it.
+    static bool PidTailEq(string pattern, string pid) =>
+        pid.Length == 4
+        && pattern.Length >= 4
+        && pattern.AsSpan(pattern.Length - 4).Equals(pid, StringComparison.OrdinalIgnoreCase);
+
+    // Does this device need a row that nothing else on the menu will draw?
+    // Every clause is evidence about THIS device, and absence from the shown
+    // set is the whole signal: no liveness guess may veto the row, because
+    // every veto here is another way to lose the Start item for a device that
+    // still has one. A device with a live pointer child the poll nonetheless
+    // failed to read is missing from the menu just as completely as a stopped
+    // one.
+    //
+    // That includes a device turned off with "Show in Magic Tray": the poller
+    // skips its PID (AdaptivePoller.ShouldSkipPid), so it is absent, so it
+    // draws a row here - and that is the intended answer, not an oversight. A
+    // hidden mouse already behaves this way (ShouldShowHealthRow never reads
+    // the config), the row labels itself "Off in this app", and hiding a row
+    // must not be a way to lose the only item that starts the device again.
+    internal static bool ShouldShowOfflineRow(
+        IEnumerable<string> shownPids, string? pid, string? catalogName, DeviceSnapshot? snapshot)
+    {
+        if (string.IsNullOrEmpty(pid) || string.IsNullOrEmpty(catalogName))
+            return false;
+        // Another device's snapshot is not evidence about this one, and no
+        // snapshot at all means the sweep never measured it.
+        if (snapshot is null || !PidEq(snapshot.Pid, pid))
+            return false;
+        // No BTHENUM instance: Windows has never been paired with this device
+        // on this PC, or the pairing was removed. Charge-cable phantoms under
+        // Enum\USB / Enum\HID are counted separately and are not a pairing.
+        if (snapshot.BthenumLiveCount == 0)
+            return false;
+        foreach (var shown in shownPids)
+        {
+            if (PidEq(shown, pid))
+                return false;
+        }
+        return true;
+    }
+
+    // One row per device the menu is missing, in the sweep's own order and
+    // named once. shownPids is what the poll rows and the health rows between
+    // them have already put on the menu.
+    internal static IReadOnlyList<OfflineDeviceRow> OfflineRows(
+        IEnumerable<string> shownPids, IEnumerable<DeviceSnapshot> snapshots)
+    {
+        var rows = new List<OfflineDeviceRow>();
+        var drawn = new HashSet<string>(shownPids, StringComparer.OrdinalIgnoreCase);
+        foreach (var s in snapshots)
+        {
+            if (!TryCatalogEntry(s.Pid, out var name, out var kind))
+                continue;
+            if (!ShouldShowOfflineRow(drawn, s.Pid, name, s))
+                continue;
+            drawn.Add(s.Pid);
+            rows.Add(new OfflineDeviceRow(s.Pid, name, kind, OfflineRowPct));
+        }
+        return rows;
+    }
+
+    // The mutating tray commands whose consent dialog the menu raises itself,
+    // and the exact words each one shows before it changes anything. The rule
+    // they state is the one the rest of this menu already kept: the cost is on
+    // screen before the user agrees to it, rather than after Windows has
+    // raised its own prompt. The click handlers build their items and their
+    // dialogs out of these entries and run behind Consented, so an entry here
+    // is the text the user actually reads.
+    //
+    // "Restore scroll mode" was the one that did not ask. It ran an elevated
+    // registry write and a device restart on a single click - the same cost
+    // as the flip one row above it, with none of the consent.
+    //
+    // Not every command that mutates: the three driver radios and "Fix
+    // battery reads" change driver state too, and their consent is raised one
+    // level down, inside DriverInstaller.OfferV3KmdfInstallAsync,
+    // OfferV3PathAInstallAsync, OfferV3StockRestoreAsync and
+    // OfferKeyboardSdpPatch - each an OK/Cancel prompt that runs nothing on
+    // Cancel. This table is the half of the rule the menu keeps itself.
+    //
+    // The ids are stable so a command can be named without depending on its
+    // wording, and the labels are the menu's own constants, so an entry
+    // cannot describe an item the menu does not have, or miss the wording
+    // when one of them is renamed.
+    internal const string CommandReadBattery = "read-battery";
+    internal const string CommandRestoreScrollMode = "restore-scroll-mode";
+    internal const string CommandStartInWindows = "start-in-windows";
+    internal const string CommandStopInWindows = "stop-in-windows";
+
+    internal static TrayDeviceCommand ReadBatteryCommand(string pid) =>
+        new(CommandReadBattery, ModeFlipView.MenuItemLabel(), ModeFlipView.OfferText(pid));
+
+    // hasRecordedSetting is ModeFlip.HasRecordedRestore(), read at click time:
+    // with nothing recorded the restore elevates nothing and writes nothing,
+    // and the offer says that instead of charging for an approval, a setting
+    // and a device restart the click will not spend.
+    internal static TrayDeviceCommand RestoreScrollModeCommand(bool hasRecordedSetting) =>
+        new(CommandRestoreScrollMode, ModeFlipView.RestoreItemLabel,
+            ModeFlipView.RestoreOfferText(hasRecordedSetting));
+
+    internal static TrayDeviceCommand StartInWindowsCommand =>
+        new(CommandStartInWindows, StartInWindows, StartInWindowsPrompt);
+
+    internal static TrayDeviceCommand StopInWindowsCommand =>
+        new(CommandStopInWindows, StopInWindows, StopInWindowsPrompt);
+
+    // Every command above, in one list, so a test can read the wording of all
+    // four at once. It is hand-maintained and the menu does not iterate it -
+    // BuildDeviceRow and BuildWindowsDeviceMenu build their items from the
+    // four factories one at a time - so this list pins the words of the
+    // commands that exist, and a fifth mutating item added tomorrow has to be
+    // added here by hand. The runtime guard for the one it would miss is
+    // Consented below, which fail-closes on empty consent text.
+    internal static IReadOnlyList<TrayDeviceCommand> MutatingCommands(
+        string pid, bool hasRecordedSetting) =>
+    [
+        ReadBatteryCommand(pid),
+        RestoreScrollModeCommand(hasRecordedSetting),
+        StartInWindowsCommand,
+        StopInWindowsCommand,
+    ];
+
+    // The gate each of those commands runs behind. ask puts the command's own
+    // consent text on screen and answers true only for OK, and the caller
+    // reaches the elevated action only through a true answer - so "state the
+    // cost, then change the device" is this one method rather than a
+    // hand-written copy inside every click handler.
+    //
+    // A command carrying no consent text is never asked and never runs, so an
+    // unworded mutating command cannot change anything at runtime - that is
+    // the half of the rule this method can keep on its own, whether or not
+    // the list above names the command.
+    internal static bool Consented(TrayDeviceCommand command, Func<string, bool> ask)
+    {
+        ArgumentNullException.ThrowIfNull(ask);
+        if (string.IsNullOrWhiteSpace(command.ConfirmText))
+            return false;
+        return ask(command.ConfirmText);
+    }
 
     internal static string RowLabel(
         string name, int pct, string? badge, string extras, bool? enabledInApp)
@@ -631,6 +870,23 @@ internal static class TrayMenu
     }
 }
 
+// One device the tray menu would otherwise be missing: Windows still holds a
+// BTHENUM devnode for it, but nothing is driving it, so neither the poll nor
+// the driver health sweep produced a row - and the row is what carries
+// "Start this device in Windows". Built by TrayMenu.OfflineRows from a
+// DeviceSnapshot and the device catalog, which between them are the only
+// evidence there is about a device nothing can read.
+internal readonly record struct OfflineDeviceRow(
+    string Pid, string Name, DeviceKind Kind, int Pct);
+
+// One tray command that changes the device or its driver, and the exact text
+// shown before it is allowed to. ConfirmText is nullable so that a command
+// with no consent is something this type can express - and therefore
+// something MutatingCommandConsentTests can catch - instead of a shape that
+// only exists as a missing dialog in the menu code.
+internal readonly record struct TrayDeviceCommand(
+    string Id, string Label, string? ConfirmText);
+
 // One device's answer to "which driver is Windows actually using, and where
 // does the battery percent come from" for the devices this app installs
 // nothing for. Both halves are tri-state by being nullable: null is "not
@@ -701,7 +957,8 @@ internal sealed class TrayApp : IDisposable
     // One signing-fix dialog at a time. Two clicks on the row - or a click
     // during the guided walk - would otherwise stack two confirmations and two
     // elevated runs, which is exactly the "exactly one confirmation" property
-    // the whole flow exists to keep (AGENTS.md:76).
+    // the whole flow exists to keep (AGENTS.md "Hard product constraints": the
+    // driver-signing bullet).
     bool _signingFixInFlight;
     // The pending-fix question is asked at most once per process, so a tray
     // that is restarted twice while the marker stands still only ever asks
@@ -839,7 +1096,18 @@ internal sealed class TrayApp : IDisposable
         // would re-ask it. OfferStaleModeARestore queues the modal instead of
         // showing it, so the tray icon appears whether or not anyone is at the
         // keyboard to answer.
-        if (ModeFlip.StaleModeAOnStartup())
+        //
+        // Only when the one-click restore can actually run. A record the
+        // restore would refuse - the user has moved to another driver since, or
+        // the driver the record describes is no longer installed - is not a
+        // reason to open every launch with "scrolling may be dead": the click
+        // cannot help, and the record is deliberately kept in case the user
+        // moves back, so the modal would otherwise return for the life of the
+        // file. The record stays on disk and the gate is re-read at every
+        // start, so the offer returns by itself the moment the user is back on
+        // the driver it was taken under - which is also the only state where
+        // ShowPathAModeSwitch puts "Restore scroll mode" on the menu at all.
+        if (ModeFlip.StaleModeAOnStartup() && ModeFlip.StartupRestoreIsOfferable(_health))
             OfferStaleModeARestore();
 
         if (_config.UpdateCheck)
@@ -901,9 +1169,10 @@ internal sealed class TrayApp : IDisposable
         // Directly BELOW the fault row, never above it: a device fault is a
         // measured problem with the hardware in front of the user, while a
         // configuration fact at most explains one, so the fault keeps the first
-        // line of the menu (ConfigFactView.cs:16-33). Hidden until a check has
-        // actually produced a fact - an empty section claiming "checked" would
-        // be claiming a verification that never ran.
+        // line of the menu (the PRECEDENCE note in ConfigFactView's file
+        // header). Hidden until a check has actually produced a fact - an
+        // empty section claiming "checked" would be claiming a verification
+        // that never ran.
         _configItem = new ToolStripMenuItem(TrayMenu.MenuText(ConfigFactView.SectionPrefix)) { Visible = false };
         menu.Items.Add(_configItem);
         RefreshConfigSection();
@@ -1052,16 +1321,21 @@ internal sealed class TrayApp : IDisposable
         help.DropDownItems.Add(featItem);
         menu.Items.Add(help);
 
-        var starItem = new ToolStripMenuItem(TrayMenu.StarLabel(_config.StarClicked));
+        var support = new ToolStripMenuItem(TrayMenu.MenuText(TrayMenu.SupportMenuLabel));
+        var starItem = new ToolStripMenuItem(TrayMenu.MenuText(TrayMenu.StarLabel(_config.StarClicked)));
         starItem.Click += (_, _) =>
         {
             // Only flip once the browser actually launched — a failed handoff
             // must leave the ask in place.
             if (!OpenHelpUrl(TrayMenu.RepoUrl)) return;
             _config.SetStarClicked(true);
-            starItem.Text = TrayMenu.StarLabel(true);
+            starItem.Text = TrayMenu.MenuText(TrayMenu.StarLabel(true));
         };
-        menu.Items.Add(starItem);
+        support.DropDownItems.Add(starItem);
+        var siteItem = new ToolStripMenuItem(TrayMenu.MenuText(TrayMenu.WebsiteLabel));
+        siteItem.Click += (_, _) => OpenHelpUrl(TrayMenu.SiteUrl);
+        support.DropDownItems.Add(siteItem);
+        menu.Items.Add(support);
 
         menu.Items.Add(new ToolStripSeparator());
 
@@ -1079,12 +1353,13 @@ internal sealed class TrayApp : IDisposable
         // AssemblyVersion is numeric-only (1.1.2.0) and silently drops the
         // prerelease suffix, so a test build would be indistinguishable from the
         // release it was cut from. BugReport.AppVersion() is the same string the
-        // log header and every bug report already carry (Logger.cs:29,
-        // BugReport.cs:32-37), so the menu, the log and an issue all agree.
-        // Everything after '+' is git build metadata (the full commit sha the
-        // SDK appends), which is 40 characters a menu row cannot show and the
-        // reader cannot use. The prerelease suffix before it - "-test.N" - is
-        // the part that distinguishes this build, so only that is kept.
+        // log header and every bug report already carry (Logger.LogAppStart's
+        // banner, BugReport.AppVersion), so the menu, the log and an issue all
+        // agree. Everything after '+' is git build metadata (the full commit
+        // sha the SDK appends), which is 40 characters a menu row cannot show
+        // and the reader cannot use. The prerelease suffix before it -
+        // "-test.N" - is the part that distinguishes this build, so only that
+        // is kept.
         var shownVersion = BugReport.AppVersion().Split('+')[0];
         menu.Items.Add(new ToolStripMenuItem(
             TrayMenu.MenuText($"{TrayMenu.ProductName} {shownVersion}")) { Enabled = false });
@@ -1554,6 +1829,25 @@ internal sealed class TrayApp : IDisposable
             menu.Items.Insert(insertAt++, row);
         }
 
+        // Last, and only for the devices the two loops above did not draw: a
+        // device Windows is not driving right now. It polls nothing and the
+        // health sweep skips its PID, so without this the user lost the row
+        // AND the "Start this device in Windows" item on it - the only way
+        // back from a Stop they did here. The snapshots the finding sweep
+        // already published are the evidence; BuildDeviceRow gives the row
+        // the same Windows device submenu every other row has, and
+        // OfflineRowPct keeps it honest about the battery (nothing is being
+        // read, so the row claims no reading).
+        foreach (var offline in TrayMenu.OfflineRows(shownPids, _snapshots))
+        {
+            var offlineKey = $"offline:{offline.Pid}";
+            if (_deviceMenuItems.ContainsKey(offlineKey)) continue;
+            shownPids.Add(offline.Pid);
+            var row = BuildDeviceRow(offline.Name, offline.Pct, offline.Kind, offline.Pid);
+            _deviceMenuItems[offlineKey] = row;
+            menu.Items.Insert(insertAt++, row);
+        }
+
         if (_deviceBatteries.Count == 0 && _deviceMenuItems.Count > 0)
         {
             _deviceSection.Text = _deviceMenuItems.Count == 1
@@ -1728,18 +2022,15 @@ internal sealed class TrayApp : IDisposable
                 var flipPid = pid;
                 var flipName = name;
                 var flipKind = kind;
-                var flip = new ToolStripMenuItem(TrayMenu.MenuText(ModeFlipView.MenuItemLabel()));
+                var flipCommand = TrayMenu.ReadBatteryCommand(flipPid);
+                var flip = new ToolStripMenuItem(TrayMenu.MenuText(flipCommand.Label));
                 flip.Click += (_, _) =>
                 {
                     // The one confirmation, stating the cost before consent.
                     // Cancel does nothing at all: nothing elevated, nothing
                     // written, and no driver choice persisted - a reading does
                     // not change which driver the user picked.
-                    var answer = System.Windows.Forms.MessageBox.Show(
-                        ModeFlipView.OfferText(flipPid), TrayMenu.ProductName,
-                        System.Windows.Forms.MessageBoxButtons.OKCancel,
-                        System.Windows.Forms.MessageBoxIcon.Information);
-                    if (answer != System.Windows.Forms.DialogResult.OK)
+                    if (!TrayMenu.Consented(flipCommand, AskOkCancelInfo))
                         return;
                     _ = RunDriverActionAsync(async () =>
                     {
@@ -1756,16 +2047,36 @@ internal sealed class TrayApp : IDisposable
                 // The item every restore-failed sentence tells the user to hunt
                 // for (ModeFlip.RestoreWarning, ModeFlipView.RestoreItemLabel),
                 // so it is on this driver whether or not a flip has run yet.
-                var restore = new ToolStripMenuItem(TrayMenu.MenuText(ModeFlipView.RestoreItemLabel));
-                restore.Click += (_, _) => _ = RunDriverActionAsync(async () =>
+                // The words on the item come out of the command factory, like
+                // the flip's one row above: one source for the label the user
+                // hunts for and the dialog it raises.
+                var restore = new ToolStripMenuItem(TrayMenu.MenuText(
+                    TrayMenu.RestoreScrollModeCommand(ModeFlip.HasRecordedRestore()).Label));
+                restore.Click += (_, _) =>
                 {
-                    var result = await Task.Run(ModeFlip.RestoreModeB);
-                    ReportModeFlip(result, null, flipKind, flipPid);
-                });
+                    // The same gate the flip above has. What this click costs
+                    // depends on whether ModeFlip recorded a setting to put
+                    // back, so the offer is worded on that reading and the
+                    // reading is taken again HERE, at click time: a flip run
+                    // after this menu was built writes the sentinel the
+                    // restore then has to spend an approval, a registry write
+                    // and a device restart on. It used to pay all three on a
+                    // single click with nothing on screen. Cancel does nothing
+                    // at all - nothing elevated, nothing written, nothing
+                    // restarted.
+                    var command = TrayMenu.RestoreScrollModeCommand(ModeFlip.HasRecordedRestore());
+                    if (!TrayMenu.Consented(command, AskOkCancelInfo))
+                        return;
+                    _ = RunDriverActionAsync(async () =>
+                    {
+                        var result = await Task.Run(ModeFlip.RestoreModeB);
+                        ReportModeFlip(result, null, flipKind, flipPid);
+                    });
+                };
                 driverMenu.DropDownItems.Add(restore);
             }
 
-            AddDriverChoices(driverMenu.DropDownItems, kind, pid, separator: true);
+            AddDriverChoices(driverMenu.DropDownItems, kind, pid, stockFacts.Sdp, separator: true);
 
             item.DropDownItems.Add(driverMenu);
         }
@@ -1797,7 +2108,7 @@ internal sealed class TrayApp : IDisposable
                 stock.Enabled = false;
             driverMenu.DropDownItems.Add(stock);
 
-            AddDriverChoices(driverMenu.DropDownItems, kind, pid, separator: true);
+            AddDriverChoices(driverMenu.DropDownItems, kind, pid, stockFacts.Sdp, separator: true);
 
             item.DropDownItems.Add(driverMenu);
         }
@@ -1817,7 +2128,7 @@ internal sealed class TrayApp : IDisposable
             item.DropDownItems.Add(BuildAdviceItem(kind, pid, status, stockFacts));
 
             // The predictions do NOT sit with them.
-            AddDriverChoices(item.DropDownItems, kind, pid, separator: false);
+            AddDriverChoices(item.DropDownItems, kind, pid, stockFacts.Sdp, separator: false);
         }
 
         item.DropDownItems.Add(BuildShowInTrayItem(pid, name));
@@ -1925,6 +2236,26 @@ internal sealed class TrayApp : IDisposable
         return snapshot.PointerChildLive;
     }
 
+    // The tray's side of TrayMenu.Consented: one OK/Cancel dialog carrying the
+    // command's own text, where only OK is a yes - closing the dialog counts
+    // as Cancel. Two of them because the icon is part of the message: Warning
+    // where the command itself is the risky thing (a device stopped in
+    // Windows, a device started again), Information where the command is a
+    // routine action with a stated pause.
+    static bool AskOkCancelInfo(string text) =>
+        System.Windows.Forms.MessageBox.Show(
+            text, TrayMenu.ProductName,
+            System.Windows.Forms.MessageBoxButtons.OKCancel,
+            System.Windows.Forms.MessageBoxIcon.Information)
+        == System.Windows.Forms.DialogResult.OK;
+
+    static bool AskOkCancelWarning(string text) =>
+        System.Windows.Forms.MessageBox.Show(
+            text, TrayMenu.ProductName,
+            System.Windows.Forms.MessageBoxButtons.OKCancel,
+            System.Windows.Forms.MessageBoxIcon.Warning)
+        == System.Windows.Forms.DialogResult.OK;
+
     // One elevated PnP change, with every outcome DeviceEnable can report
     // said in its own words. Nothing here rolls the tray state back: the tray
     // state is not what this changes.
@@ -1944,12 +2275,8 @@ internal sealed class TrayApp : IDisposable
             return;
         }
 
-        var confirm = System.Windows.Forms.MessageBox.Show(
-            enable ? TrayMenu.StartInWindowsPrompt : TrayMenu.StopInWindowsPrompt,
-            TrayMenu.ProductName,
-            System.Windows.Forms.MessageBoxButtons.OKCancel,
-            System.Windows.Forms.MessageBoxIcon.Warning);
-        if (confirm != System.Windows.Forms.DialogResult.OK)
+        var command = enable ? TrayMenu.StartInWindowsCommand : TrayMenu.StopInWindowsCommand;
+        if (!TrayMenu.Consented(command, AskOkCancelWarning))
             return;
 
         DeviceEnableResult result;
@@ -2059,9 +2386,9 @@ internal sealed class TrayApp : IDisposable
     // its own OK/Cancel) or a failed one left the config - and through it the
     // menu - claiming a driver that is not on this PC. Only
     // InstallOutcome.Confirmed, which is "the user accepted AND the elevated
-    // step launched", may be remembered. Cancelled, Failed and Unavailable
-    // leave the config exactly as it was, the same way the mode flip persists
-    // nothing (BuildDeviceRow, flip handler).
+    // step launched", may be remembered. Cancelled, Failed, Unavailable and
+    // IntegrityFailed leave the config exactly as it was, the same way the
+    // mode flip persists nothing (BuildDeviceRow, flip handler).
     async Task OfferThenRemember(string driver, Func<Task<InstallOutcome>> offer)
     {
         var outcome = await offer();
@@ -2077,9 +2404,9 @@ internal sealed class TrayApp : IDisposable
 
     // Offer* report their own outcome and explain their own failures
     // (DriverInstaller shows the message box itself), so nothing is toasted
-    // here for Cancelled/Failed/Unavailable - that would be a second dialog
-    // for one answer. The catch stays as the backstop for the guard refusals
-    // Plan*/Execute* still throw.
+    // here for Cancelled/Failed/Unavailable/IntegrityFailed - that would be a
+    // second dialog for one answer. The catch stays as the backstop for the
+    // guard refusals Plan*/Execute* still throw.
     void RunDriverAction(Func<InstallOutcome> offer)
     {
         try
@@ -2164,8 +2491,13 @@ internal sealed class TrayApp : IDisposable
     // row in the screenshots. OptionsHeader stays as the first row INSIDE the
     // submenu: the collapsed label says what the block is, the header says
     // outright that it is a prediction and not a reading.
+    //
+    // sdp is the SDP cache patch reading for this device, which is what a
+    // Magic Keyboard's battery prediction IS - so the rows are drawn from it
+    // rather than from a default that would call a patched keyboard unknown.
     static void AddDriverChoices(
-        ToolStripItemCollection into, DeviceKind kind, string pid, bool separator)
+        ToolStripItemCollection into, DeviceKind kind, string pid,
+        SdpPatchState? sdp, bool separator)
     {
         if (!DriverAdviceView.ShowOptions(kind, pid))
             return;
@@ -2176,7 +2508,7 @@ internal sealed class TrayApp : IDisposable
         var choices = new ToolStripMenuItem(TrayMenu.MenuText(TrayMenu.DriverChoicesLabel));
         choices.DropDownItems.Add(
             new ToolStripMenuItem(TrayMenu.MenuText(DriverAdviceView.OptionsHeader())) { Enabled = false });
-        foreach (var row in DriverAdviceView.OptionRowsShort(kind, pid))
+        foreach (var row in DriverAdviceView.OptionRowsShort(kind, pid, sdp))
             choices.DropDownItems.Add(new ToolStripMenuItem(TrayMenu.MenuText(row)) { Enabled = false });
         into.Add(choices);
     }
@@ -2423,9 +2755,9 @@ internal sealed class TrayApp : IDisposable
     /// may reach a single <c>bcdedit /enum {current}</c> READ when the
     /// registry cannot answer the signing question, and its own header says
     /// so and says it belongs on a background read and never on a UI thread
-    /// (SystemConfigChecker.cs:21-23, 145-151). The device targets are
-    /// UI-owned state, so they are sampled on the calling thread and only the
-    /// finished facts cross back.
+    /// (SystemConfigChecker's file header, and the note on Check itself). The
+    /// device targets are UI-owned state, so they are sampled on the calling
+    /// thread and only the finished facts cross back.
     /// </remarks>
     void BeginConfigFactsRead()
     {
@@ -2831,21 +3163,16 @@ internal sealed class TrayApp : IDisposable
         _configItem.Visible = true;
     }
 
-    // The undo is offered when this PC is in a state the fix produces: test
-    // signing on, OR Memory integrity configured off. The second clause is the
-    // documented partial failure - the elevated script wrote HVCI Enabled=0 and
-    // then bcdedit was refused, leaving a PC with Memory integrity off, test
-    // signing still off and no route back but regedit. Keyed on the measured
-    // Off and not on "not on", because a PC that never configured Memory
-    // integrity at all has nothing to undo and must not be offered one - which
-    // is the whole reason this is an HvciState rather than a bool?.
-    bool SigningRevertHasWork =>
-        _testSigningOn == true || _hvciState == SystemConfigChecker.HvciState.Off;
+    // The menu gate, with its reasons where it can be tested: the two cached
+    // readings plus this app's own record of what it turned off.
+    bool SigningRevertHasWork => TrayMenu.SigningRevertHasWork(
+        _testSigningOn, _hvciState, _config.SigningFixTurnedHvciOff);
 
     // The revert, on the menu whenever this PC is in a state the fix produces.
     // The charter requires the way back to be offered wherever the fix is
-    // (AGENTS.md:76), and it is driven by the raw readings rather than by a
-    // fact, so a PC left mid-fix can always get out of it.
+    // (AGENTS.md "Hard product constraints": the driver-signing bullet), and it
+    // is driven by the raw readings rather than by a fact, so a PC left mid-fix
+    // can always get out of it.
     void AddSigningRevertRow()
     {
         if (_configItem is null || !SigningRevertHasWork)
@@ -2903,10 +3230,11 @@ internal sealed class TrayApp : IDisposable
     // minutes old and the user may have changed Secure Boot in firmware or run
     // bcdedit by hand since; confirming a sequence against a stale reading is
     // how a tool ends up running the wrong steps. A click is a user action, so
-    // the read is allowed here where a poll would not be (AGENTS.md:76) - but
-    // it is still registry reads plus a capped bcdedit, so the caller pays for
-    // it on the thread pool, never on the UI thread (SystemConfigChecker.cs:
-    // 153-159).
+    // the read is allowed here where a poll would not be (AGENTS.md "Hard
+    // product constraints": the driver-signing bullet) - but it is still
+    // registry reads plus a capped bcdedit, so the caller pays for it on the
+    // thread pool, never on the UI thread (the background-read note on
+    // SystemConfigChecker.Check).
     static (bool? SecureBoot, bool? Hvci, bool? TestSigning) ReadSigningState() =>
         (SystemConfigChecker.ReadSecureBootOn(),
             SystemConfigChecker.AsPlanReading(SystemConfigChecker.ReadHvciConfigured()),
@@ -2929,8 +3257,8 @@ internal sealed class TrayApp : IDisposable
     }
 
     // Three-state reading for the log lines below. Duplicated per file in this
-    // repo (DeviceSnapshotReader.cs:255, SystemConfigChecker.cs:1378) rather
-    // than shared, because "unknown" must never be printed as "false".
+    // repo (DeviceSnapshotReader.Tri is the same five lines) rather than
+    // shared, because "unknown" must never be printed as "false".
     static string Tri(bool? value) => value switch
     {
         true => "true",
@@ -2955,12 +3283,12 @@ internal sealed class TrayApp : IDisposable
         return sb.ToString();
     }
 
-    // The pending-fix marker, written on every transition rather than only on
-    // change: SigningFix.RunAsync also writes it through its own Config.Load
-    // right before a reboot step, so this instance's in-memory copy can be
-    // behind the file, and a guarded write would then skip the clear that
-    // matters most - the one that stops a finished fix asking to be finished
-    // again at the next start.
+    // The pending-fix marker, and this is its ONE writer: the runner elevates
+    // and reboots, it does not keep its own copy of the config, so every
+    // transition passes through here and the in-memory Config is never behind
+    // the file. The log line goes out on every call even where the setter's
+    // own no-change exit skips the write, because what a bug report needs is
+    // the transition that was reached and why, not whether an ini line moved.
     void SetPendingSigningFix(bool pending, string why)
     {
         try
@@ -2978,7 +3306,8 @@ internal sealed class TrayApp : IDisposable
     /// <summary>
     /// The one automated driver-signing fix, start to finish: read the PC,
     /// build the plan, ask the SINGLE confirmation, then run every step this PC
-    /// needs in one elevated pass and never ask again (AGENTS.md:76).
+    /// needs in one elevated pass and never ask again (AGENTS.md "Hard product
+    /// constraints": the driver-signing bullet).
     ///
     /// The in-flight flag is what makes "exactly one confirmation" true of the
     /// process rather than only of this method: two clicks, or a click arriving
@@ -3032,7 +3361,7 @@ internal sealed class TrayApp : IDisposable
             // confirmation - it never runs anything itself, so one confirmation
             // still stands between this click and any elevation.
             var offer = System.Windows.Forms.MessageBox.Show(
-                ConfigFactView.SigningFixNothingToDoText(plan), TrayMenu.ProductName,
+                ConfigFactView.SigningFixNothingToDoText(), TrayMenu.ProductName,
                 System.Windows.Forms.MessageBoxButtons.OKCancel,
                 System.Windows.Forms.MessageBoxIcon.Information);
             if (offer == System.Windows.Forms.DialogResult.OK)
@@ -3065,13 +3394,17 @@ internal sealed class TrayApp : IDisposable
         // layer that can drop the part the user needed to read. On the resume
         // path the prompt is wrapped by SigningFixResumeText and REPLACED by
         // it, never preceded by it, so the resumed fix is still one question.
+        // Button2 - Cancel, or No on the resume - holds the focus, so an Enter
+        // meant for a window that was in front a moment ago cannot consent to
+        // turning this PC's driver-signing protections off.
         var answer = System.Windows.Forms.MessageBox.Show(
             resuming ? ConfigFactView.SigningFixResumeText(plan) : plan.Prompt,
             TrayMenu.ProductName,
             resuming
                 ? System.Windows.Forms.MessageBoxButtons.YesNo
                 : System.Windows.Forms.MessageBoxButtons.OKCancel,
-            System.Windows.Forms.MessageBoxIcon.Warning);
+            System.Windows.Forms.MessageBoxIcon.Warning,
+            System.Windows.Forms.MessageBoxDefaultButton.Button2);
         var agreed = resuming
             ? answer == System.Windows.Forms.DialogResult.Yes
             : answer == System.Windows.Forms.DialogResult.OK;
@@ -3089,6 +3422,19 @@ internal sealed class TrayApp : IDisposable
         // The marker goes down BEFORE the run, because every runnable plan ends
         // in a reboot and this process will not be alive to write it afterwards.
         SetPendingSigningFix(true, "accepted");
+
+        // And so does the evidence the undo needs: this accepted plan is about
+        // to turn Memory integrity off on a PC that measured it On, so putting
+        // it back later is a restore. Written here rather than after the run
+        // for the same reason as the marker, and the measured On is what
+        // AsPlanReading renders as true - an unreadable or never-configured
+        // HVCI is null and leaves this alone. Never written false on this path:
+        // a second pass over a PC this app already turned off would otherwise
+        // erase the record of the first. The accepted plan is what the user
+        // consented to, so "will this run turn Memory integrity off" is a
+        // question about its steps and never about the state the planner picked.
+        if (state.Hvci == true && ConfigFactView.HasStep(plan, SigningStep.DisableHvci))
+            _config.SetSigningFixTurnedHvciOff(true);
 
         var outcome = await RunPlanAsync(plan).ConfigureAwait(true);
         Logger.Log($"SIGNING_FIX_RUN state={plan.State} outcome={outcome}");
@@ -3166,7 +3512,8 @@ internal sealed class TrayApp : IDisposable
     async Task RunSigningRevertAsync()
     {
         var state = await ReadSigningStateAsync().ConfigureAwait(true);
-        var plan = SigningFix.BuildRevertPlan(state.TestSigning, state.Hvci);
+        var plan = SigningFix.BuildRevertPlan(
+            state.TestSigning, state.Hvci, _config.SigningFixTurnedHvciOff);
         Logger.Log($"SIGNING_REVERT_PLAN state={plan.State} steps={StepList(plan)} "
             + $"testsigning={Tri(state.TestSigning)} hvci={Tri(state.Hvci)}");
 
@@ -3175,7 +3522,7 @@ internal sealed class TrayApp : IDisposable
             var nothing = plan.State == SigningFixState.NothingToDo;
             System.Windows.Forms.MessageBox.Show(
                 nothing
-                    ? ConfigFactView.SigningFixNothingToRevertText(plan)
+                    ? ConfigFactView.SigningFixNothingToRevertText()
                     : ConfigFactView.SigningFixBlockedText(plan),
                 TrayMenu.ProductName,
                 System.Windows.Forms.MessageBoxButtons.OK,
@@ -3185,10 +3532,13 @@ internal sealed class TrayApp : IDisposable
             return;
         }
 
+        // Cancel holds the focus here too: the undo suspends BitLocker and
+        // reboots, so a stray Enter must not start it either.
         var answer = System.Windows.Forms.MessageBox.Show(
             plan.Prompt, TrayMenu.ProductName,
             System.Windows.Forms.MessageBoxButtons.OKCancel,
-            System.Windows.Forms.MessageBoxIcon.Warning);
+            System.Windows.Forms.MessageBoxIcon.Warning,
+            System.Windows.Forms.MessageBoxDefaultButton.Button2);
         if (answer != System.Windows.Forms.DialogResult.OK)
         {
             Logger.Log("SIGNING_REVERT_DECLINED");
@@ -3199,6 +3549,10 @@ internal sealed class TrayApp : IDisposable
         // being taken back, so the marker must not survive it and ask the user
         // to finish something she just undid.
         SetPendingSigningFix(false, "revert");
+        // The record of what this app turned off goes with it: once the undo
+        // has run there is nothing of ours left to put back, and a flag that
+        // outlived it would keep the undo row on a PC with nothing to undo.
+        _config.SetSigningFixTurnedHvciOff(false);
 
         var outcome = await RunPlanAsync(plan).ConfigureAwait(true);
         Logger.Log($"SIGNING_REVERT_RUN outcome={outcome}");
@@ -3421,7 +3775,7 @@ internal sealed class TrayApp : IDisposable
     /// can fix. Answering "No problems found" over it would be both untrue and an
     /// offer withheld. Device faults are still walked first - a fault on the
     /// device in front of the user outranks a property of the PC that merely
-    /// explains one (ConfigFactView.cs:16-33).
+    /// explains one (the PRECEDENCE note in ConfigFactView's file header).
     /// </summary>
     void ShowRepairFlow()
     {
@@ -3530,11 +3884,11 @@ internal sealed class TrayApp : IDisposable
     // What OK actually does, appended to every guided dialog.
     static string ConsequenceText(RepairFinding finding)
     {
-        // FilterNotInStack is the one restart finding where the scroll driver service is
-        // already RUNNING: the fault is that Windows rebuilt this mouse's device stack
-        // without the filter attached to it (docs/v3.html:149-157). Telling the user that OK
-        // "starts the scroll driver service" would contradict the finding's own evidence and
-        // leave them looking for a stopped service.
+        // FilterNotInStack is the one restart finding where the scroll driver service was
+        // never read as stopped: the fault is that Windows rebuilt this mouse's device stack
+        // without the filter attached to it (docs/TEST-PLAN.md row D18). Telling the user
+        // that OK "starts the scroll driver service" would contradict the finding's own
+        // evidence and leave them looking for a stopped service.
         if (finding.Problem == RepairProblem.FilterNotInStack)
         {
             return "OK rebuilds this mouse's Bluetooth connection so Windows loads the scroll "
@@ -3628,23 +3982,25 @@ internal sealed class TrayApp : IDisposable
         Logger.Log($"REPAIR_APPLY_START pid={pid} problem={problem} service={service}");
         _ = Task.Run(() =>
         {
-            RepairOutcome outcome;
+            RepairResult result;
             try
             {
-                outcome = DeviceRepair.Apply(pid, service);
+                result = DeviceRepair.Apply(pid, service);
             }
             catch (Exception ex)
             {
+                // Thrown before anything elevated ran: an invalid request or a
+                // temp script that could not be written.
                 Logger.Log($"REPAIR_APPLY_FAIL pid={pid} err={ex.Message}");
-                outcome = RepairOutcome.Failed;
+                result = DeviceRepair.NotLaunched();
             }
 
-            // For FilterNotInStack, Ok only means the script's sc query poll saw RUNNING, and
-            // RUNNING was already true before the repair: that contradiction is the whole
-            // finding. Attachment is the only honest proof, so re-read it here, still off the
+            // For FilterNotInStack, Ok only means the script's sc query poll saw RUNNING, which
+            // the finding never claimed was false: the fault is attachment, not the service.
+            // Attachment is the only honest proof, so re-read it here, still off the
             // UI thread (registry plus one CM property query).
             bool? inStack = null;
-            if (outcome == RepairOutcome.Ok && problem == RepairProblem.FilterNotInStack)
+            if (result.Succeeded && problem == RepairProblem.FilterNotInStack)
             {
                 try
                 {
@@ -3659,17 +4015,17 @@ internal sealed class TrayApp : IDisposable
             var dispatcher = System.Windows.Application.Current?.Dispatcher;
             if (dispatcher is null)
             {
-                Logger.Log($"REPAIR_APPLY_RESULT pid={pid} outcome={outcome} ui=gone");
+                Logger.Log($"REPAIR_APPLY_RESULT pid={pid} outcome={DeviceRepair.LogToken(result)} ui=gone");
                 return;
             }
-            dispatcher.Invoke(() => OnRepairApplied(pid, outcome, problem, inStack));
+            dispatcher.Invoke(() => OnRepairApplied(pid, result, problem, inStack));
         });
     }
 
-    void OnRepairApplied(string pid, RepairOutcome outcome, RepairProblem problem, bool? inStack)
+    void OnRepairApplied(string pid, RepairResult result, RepairProblem problem, bool? inStack)
     {
-        Logger.Log($"REPAIR_APPLY_RESULT pid={pid} outcome={outcome}");
-        switch (outcome)
+        Logger.Log($"REPAIR_APPLY_RESULT pid={pid} outcome={DeviceRepair.LogToken(result)}");
+        switch (result.Outcome)
         {
             case RepairOutcome.Ok when problem == RepairProblem.FilterNotInStack:
                 Logger.Log($"REPAIR_VERIFY pid={pid} problem=FilterNotInStack "
@@ -3704,14 +4060,16 @@ internal sealed class TrayApp : IDisposable
                     : "Device restarted on this PC.");
                 break;
             case RepairOutcome.FilterBlocked:
-                ShowFilterBlockedHelp();
+                ShowFilterBlockedHelp(result);
                 break;
             case RepairOutcome.NoInstances:
                 ShowPairingGuidance(pid);
                 break;
             default:
+                // Says what the repair left behind, because a stopped or killed
+                // pass can have changed LowerFilters already.
                 ToastNotifier.ShowError(TrayMenu.ProductName,
-                    "The repair did not finish. Open Diagnostics -> Open logs to see why.");
+                    result.Detail + " Open Diagnostics -> Open logs to see why.");
                 break;
         }
 
@@ -3871,31 +4229,32 @@ internal sealed class TrayApp : IDisposable
         // Elevated registry edit plus restart-device and the sidecar poll can take minutes.
         _ = Task.Run(() =>
         {
-            RepairOutcome outcome;
+            RepairResult result;
             try
             {
-                outcome = DeviceRepair.ApplyRemoveStaleFilters(pid, keep, remove);
+                result = DeviceRepair.ApplyRemoveStaleFilters(pid, keep, remove);
             }
             catch (Exception ex)
             {
+                // Thrown before anything elevated ran, so no key was touched.
                 Logger.Log($"REPAIR_STALE_APPLY_FAIL pid={pid} err={ex.Message}");
-                outcome = RepairOutcome.Failed;
+                result = DeviceRepair.NotLaunched();
             }
 
             var dispatcher = System.Windows.Application.Current?.Dispatcher;
             if (dispatcher is null)
             {
-                Logger.Log($"REPAIR_STALE_RESULT pid={pid} outcome={outcome} ui=gone");
+                Logger.Log($"REPAIR_STALE_RESULT pid={pid} outcome={DeviceRepair.LogToken(result)} ui=gone");
                 return;
             }
-            dispatcher.Invoke(() => OnStaleFilterRemoved(pid, outcome));
+            dispatcher.Invoke(() => OnStaleFilterRemoved(pid, result));
         });
     }
 
-    void OnStaleFilterRemoved(string pid, RepairOutcome outcome)
+    void OnStaleFilterRemoved(string pid, RepairResult result)
     {
-        Logger.Log($"REPAIR_STALE_RESULT pid={pid} outcome={outcome}");
-        switch (outcome)
+        Logger.Log($"REPAIR_STALE_RESULT pid={pid} outcome={DeviceRepair.LogToken(result)}");
+        switch (result.Outcome)
         {
             case RepairOutcome.Ok:
                 ToastNotifier.Show(TrayMenu.ProductName,
@@ -3903,14 +4262,16 @@ internal sealed class TrayApp : IDisposable
                     + "wheel now. The battery percent can take one more poll to reappear.");
                 break;
             case RepairOutcome.FilterBlocked:
-                ShowFilterBlockedHelp();
+                ShowFilterBlockedHelp(result);
                 break;
             case RepairOutcome.NoInstances:
                 ShowPairingGuidance(pid);
                 break;
             default:
+                // This repair writes LowerFilters, so a stopped or killed pass
+                // can have left HKLM edited: say which, and say it first.
                 ToastNotifier.ShowError(TrayMenu.ProductName,
-                    "The repair did not finish. Open Diagnostics -> Open logs to see why.");
+                    result.Detail + " Open Diagnostics -> Open logs to see why.");
                 break;
         }
 
@@ -3919,17 +4280,22 @@ internal sealed class TrayApp : IDisposable
 
     // WIN32_EXIT 31 / blocked signature: the user has to allow the self-signed driver.
     //
-    // Every step this needs is now one action the tray can carry out, so this
-    // text points at that action instead of listing three manual chores: the
-    // menu row runs the whole sequence after its single confirmation
-    // (OfferSigningFixAsync), and naming it here is what makes the offer
-    // findable from the failure that needs it. The only part left to the user
-    // is Secure Boot, which lives in firmware and cannot be changed from
-    // Windows at all - the fix restarts the PC into the firmware screen for it.
-    void ShowFilterBlockedHelp()
+    // The script reports filter-blocked AFTER its write pass and the restart loop, so
+    // this is the non-Ok outcome most likely to sit on top of a rewritten LowerFilters:
+    // the signing answer and what the repair left in HKLM are independent facts and the
+    // user gets both, the registry one first because it is the one that may need undoing.
+    //
+    // Every step the signing answer needs is one action the tray can carry out, so this
+    // text points at that action instead of listing three manual chores: the menu row
+    // runs the whole sequence after its single confirmation (OfferSigningFixAsync), and
+    // naming it here is what makes the offer findable from the failure that needs it.
+    // The only part left to the user is Secure Boot, which lives in firmware and cannot
+    // be changed from Windows at all - the fix restarts the PC into the firmware screen.
+    void ShowFilterBlockedHelp(RepairResult result)
     {
         var body =
             "Windows refused to start the scroll driver.\n\n"
+            + DeviceRepair.RegistryDetail(result.Registry) + "\n\n"
             + "The driver is self-signed, so Windows blocks it until this PC is told to allow it. "
             + "Magic Tray can do that for you: open this menu, then "
             + ConfigFactView.SectionPrefix + " -> " + ConfigFactView.SigningFixLabel + ".\n\n"

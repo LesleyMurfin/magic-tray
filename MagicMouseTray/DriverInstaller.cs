@@ -12,14 +12,17 @@ namespace MagicMouseTray;
 // choice only on Confirmed: the user agreed and the step was launched without
 // an immediate error. Cancelled means the user declined and nothing ran.
 // Failed means the offer was refused or errored. Unavailable means the package
-// or device fact the offer needs is not on this branch / this machine, which
-// is a repo or hardware state and not a user error.
+// or device fact the offer needs is not in the pinned package / on this machine, which
+// is a repo or hardware state and not a user error. IntegrityFailed means the
+// downloaded package did not match its pin and was refused before anything was
+// extracted or run, which is not a retryable download error.
 internal enum InstallOutcome
 {
     Confirmed,
     Cancelled,
     Failed,
     Unavailable,
+    IntegrityFailed,
 }
 
 // User-initiated driver offers. Never silent. KMDF never falls back to
@@ -353,13 +356,14 @@ foreach ($id in $restart) {
         return template.Replace("__PID__", pid, StringComparison.Ordinal);
     }
 
-    // 0323: snapshot default main of magic-mouse-v3-windows-fix and run
+    // 0323: download the pinned commit of magic-mouse-v3-windows-fix, verify
+    // it against DriverPackageCatalog.V3ZipSha256, and run
     // v2-kmdf-driver/Install-KMDF.cmd elevated. If the cmd is missing, stop
     // with an error — never fall back to PATH-A.
     internal static async Task<InstallOutcome> OfferV3KmdfInstallAsync(CancellationToken ct = default)
     {
         var prompt = System.Windows.Forms.MessageBox.Show(
-            "The Magic Mouse 2024 (0323) KMDF driver is self-signed. Test Mode must be on and Memory Integrity (HVCI) must be off before Windows will load it.\n\nOK continues with Install-KMDF.cmd. Cancel aborts.",
+            "The Magic Mouse 2024 (0323) KMDF driver is self-signed. Test Mode must be on and Memory Integrity (HVCI) must be off before Windows will load it.\n\nThis downloads one pinned commit of magic-mouse-v3-windows-fix from GitHub, checks it against the SHA-256 built into this version, and runs v2-kmdf-driver/Install-KMDF.cmd as administrator.\n\nOK continues with Install-KMDF.cmd. Cancel aborts.",
             "Magic Tray",
             System.Windows.Forms.MessageBoxButtons.OKCancel,
             System.Windows.Forms.MessageBoxIcon.Warning);
@@ -369,26 +373,22 @@ foreach ($id in $restart) {
             return InstallOutcome.Cancelled;
         }
 
-        string extractDir;
-        try
-        {
-            extractDir = await DownloadV3DefaultBranchAsync(ct);
-        }
-        catch (Exception ex)
-        {
-            ShowBlocked($"Could not pull {DriverPackageCatalog.V3RepoUrl}. {ex.Message}");
-            return InstallOutcome.Failed;
-        }
+        if (await TryPullPinnedPackageAsync(ct) is { } refused)
+            return refused;
 
+        // Only reached when this pull verified: extraction wrote the bytes
+        // that matched the pin and nothing else. True as of extraction - the
+        // cache is user-writable, so it is not a claim about later writes.
+        var extractDir = V3PackageDir;
         var script = FindKmdfOneClick(extractDir, DriverPackageCatalog.KmdfInstallCmdRelativePath);
         if (script is null)
         {
-            // The cmd not being on the branch is a repo state, not a user
-            // error, and never a reason to fall back to PATH-A.
+            // The cmd not being in the pinned commit is a repo state, not a
+            // user error, and never a reason to fall back to PATH-A.
             ShowBlocked(
-                $"Cloned {DriverPackageCatalog.V3RepoUrl} default branch " +
-                $"'{DriverPackageCatalog.V3RepoRef}' but " +
-                $"{DriverPackageCatalog.KmdfInstallCmdRelativePath} is not on this branch. " +
+                $"Pulled {DriverPackageCatalog.V3RepoUrl} at pinned commit " +
+                $"{DriverPackageCatalog.V3RepoCommit} but " +
+                $"{DriverPackageCatalog.KmdfInstallCmdRelativePath} is not in that commit. " +
                 "Will not run PATH-A Install-MagicMousePatch.ps1. " +
                 "Will not patch applewirelessmouse.sys.");
             return InstallOutcome.Unavailable;
@@ -449,24 +449,20 @@ foreach ($id in $restart) {
             return InstallOutcome.Cancelled;
         }
 
-        string extractDir;
-        try
-        {
-            extractDir = await DownloadV3DefaultBranchAsync(ct);
-        }
-        catch (Exception ex)
-        {
-            ShowBlocked($"Could not pull {DriverPackageCatalog.V3RepoUrl}. {ex.Message}");
-            return InstallOutcome.Failed;
-        }
+        if (await TryPullPinnedPackageAsync(ct) is { } refused)
+            return refused;
 
+        // Only reached when this pull verified: extraction wrote the bytes
+        // that matched the pin and nothing else. True as of extraction - the
+        // cache is user-writable, so it is not a claim about later writes.
+        var extractDir = V3PackageDir;
         var script = FindPathAInstaller(extractDir, DriverPackageCatalog.PathAInstallScriptRelativePath);
         if (script is null)
         {
             ShowBlocked(
-                $"Cloned {DriverPackageCatalog.V3RepoUrl} default branch " +
-                $"'{DriverPackageCatalog.V3RepoRef}' but " +
-                $"{DriverPackageCatalog.PathAInstallScriptRelativePath} is not on this branch. " +
+                $"Pulled {DriverPackageCatalog.V3RepoUrl} at pinned commit " +
+                $"{DriverPackageCatalog.V3RepoCommit} but " +
+                $"{DriverPackageCatalog.PathAInstallScriptRelativePath} is not in that commit. " +
                 "Will not run v2-kmdf-driver/Install-KMDF.cmd. " +
                 "Will not fall back to KMDF.");
             return InstallOutcome.Unavailable;
@@ -540,25 +536,21 @@ foreach ($id in $restart) {
             return InstallOutcome.Cancelled;
         }
 
-        string extractDir;
-        try
-        {
-            extractDir = await DownloadV3DefaultBranchAsync(ct);
-        }
-        catch (Exception ex)
-        {
-            ShowBlocked($"Could not pull {DriverPackageCatalog.V3RepoUrl}. {ex.Message}");
-            return InstallOutcome.Failed;
-        }
+        if (await TryPullPinnedPackageAsync(ct) is { } refused)
+            return refused;
 
+        // Only reached when this pull verified: extraction wrote the bytes
+        // that matched the pin and nothing else. True as of extraction - the
+        // cache is user-writable, so it is not a claim about later writes.
+        var extractDir = V3PackageDir;
         var kmdfUninstall = FindKmdfUninstaller(extractDir);
         var pathAUninstall = FindPathAUninstaller(extractDir);
         if (kmdfUninstall is null && pathAUninstall is null)
         {
             ShowBlocked(
                 $"{DriverPackageCatalog.KmdfUninstallCmdRelativePath} and " +
-                $"{DriverPackageCatalog.PathAUninstallScriptRelativePath} are not on " +
-                $"{DriverPackageCatalog.V3RepoUrl} default branch '{DriverPackageCatalog.V3RepoRef}'. " +
+                $"{DriverPackageCatalog.PathAUninstallScriptRelativePath} are not in " +
+                $"{DriverPackageCatalog.V3RepoUrl} pinned commit {DriverPackageCatalog.V3RepoCommit}. " +
                 "Will not run FLIP:NoFilter as Stock.");
             return InstallOutcome.Unavailable;
         }
@@ -659,6 +651,9 @@ foreach ($id in $restart) {
     // Keyboard PATH-C. Discovers the live Bluetooth MAC and passes -Mac.
     // The script requires -Mac - never omit it. Confirm-first like every other
     // elevated offer: Cancel runs nothing at all.
+    //
+    // RunElevated hides the console, so the script's own words reach the user
+    // only through the dialogs below and the -LogPath it is given.
     internal static InstallOutcome OfferKeyboardSdpPatch()
     {
         var script = FindKeyboardPatchScript();
@@ -678,6 +673,16 @@ foreach ($id in $restart) {
             return InstallOutcome.Unavailable;
         }
 
+        // Unavailable, not Failed: the unpatched record this offer needs is
+        // not on this machine. Nothing ran, nothing is wrong, and the user is
+        // told what is actually left to do.
+        if (SkipsKeyboardSdpPatch(SdpPatchReader.CensusForMac(mac)))
+        {
+            Logger.Log("DRIVER_SDP_SKIPPED reason=already-applied");
+            ShowInfo(KeyboardSdpAlreadyAppliedMessage());
+            return InstallOutcome.Unavailable;
+        }
+
         var prompt = System.Windows.Forms.MessageBox.Show(
             KeyboardSdpPatchPrompt(mac),
             "Magic Tray",
@@ -689,12 +694,15 @@ foreach ($id in $restart) {
             return InstallOutcome.Cancelled;
         }
 
+        var logPath = NewKeyboardPatchLogPath();
         var args =
-            $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Mac \"{mac}\"";
+            $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Mac \"{mac}\" " +
+            $"-LogPath \"{logPath}\"";
         Logger.Log($"DRIVER_SDP script={script} mac={mac}");
+        int exitCode;
         try
         {
-            RunElevated("powershell.exe", args);
+            exitCode = RunElevatedExitCode("powershell.exe", args);
         }
         catch (Exception ex) when (IsUacDeclined(ex))
         {
@@ -703,10 +711,151 @@ foreach ($id in $restart) {
         }
         catch (Exception ex)
         {
-            ShowBlocked(ex.Message);
+            // The 5-minute timeout in RunElevatedExitCode kills the elevated
+            // process tree mid-loop, so a throw can land between one record
+            // and the next: the same half-finished cache an unnamed exit code
+            // leaves, and it is told the same way rather than as a bare
+            // sentence with no log path and no warning.
+            Logger.Log($"DRIVER_SDP_FAILED err={ex.Message}");
+            ShowBlocked(KeyboardSdpFailureMessage(ex.Message, logPath, ReadPatchLogTail(logPath)));
             return InstallOutcome.Failed;
         }
+
+        // Every non-zero exit is Failed with the script's own words, exit 4
+        // (PARTIAL) included: a half-unlocked cache is reported as the half
+        // that happened, never as success for the half that did.
+        if (exitCode != 0)
+        {
+            Logger.Log($"DRIVER_SDP_FAILED exit={exitCode}");
+            ShowBlocked(KeyboardSdpFailureMessage(exitCode, logPath, ReadPatchLogTail(logPath)));
+            return InstallOutcome.Failed;
+        }
+
+        Logger.Log("DRIVER_SDP_DONE exit=0");
+        ShowInfo(KeyboardSdpNextStepMessage());
         return InstallOutcome.Confirmed;
+    }
+
+    // The gate on the elevated run, and a stricter question than the verdict
+    // the status consumers read: not "is the unlock there" but "is there
+    // anything left for the script to do". Only a whole cache that is done
+    // skips the run - at least one record carries the marker and no candidate
+    // record is without it. A half-patched cache, which is what a re-pair that
+    // rewrote one subkey leaves, still has a record the script would patch;
+    // a cache holding a candidate record neither fingerprint decides still has
+    // one the script would dump the bytes of and report as blocked, which is
+    // the evidence the issue tracker needs. An empty census - an unreadable
+    // hive, no candidate at all - is no evidence, and refusing to run on it
+    // would turn "I cannot tell" into "you cannot have it".
+    internal static bool SkipsKeyboardSdpPatch(SdpCacheCensus cache) =>
+        cache.Patched > 0 && cache.Patched == cache.Candidates;
+
+    // Exit codes kbd-patch-cachedservices.ps1 defines in its own header. 0 is
+    // "the cache carries the unlock and nothing was blocked" - newly inserted
+    // OR already there. 4 is the mixed run: at least one record carries the
+    // unlock AND at least one candidate record was blocked. 3 and 5 split the
+    // two ways a run can change nothing: 3 examined records and was refused by
+    // all of them, 5 never got a record to examine because a cache subkey
+    // would not open - different causes, different remedies.
+    internal const int KeyboardPatchExitNoRecord = 2;
+    internal const int KeyboardPatchExitNotPatched = 3;
+    internal const int KeyboardPatchExitPartial = 4;
+    internal const int KeyboardPatchExitCacheUnreadable = 5;
+
+    // The log goes in the TRAY's profile, not the elevated process's: a UAC
+    // prompt answered with a different administrator account has a different
+    // %APPDATA%, and the tray must be able to read back the run it started.
+    internal static string NewKeyboardPatchLogPath() => Path.Combine(
+        Logger.LogDir,
+        $"kbd-patch-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+
+    internal static string KeyboardSdpAlreadyAppliedMessage() =>
+        "The battery unlock is already in this keyboard's Bluetooth record, so nothing was run. "
+        + "Windows only re-reads that record when the Bluetooth radio cycles: turn Bluetooth off "
+        + "and on again, and the percent appears within a minute or two.\n\n"
+        + "Re-pairing the keyboard erases the unlock - that is the one case where this needs "
+        + "running again.";
+
+    internal static string KeyboardSdpNextStepMessage() =>
+        "This keyboard's Bluetooth record now carries the battery unlock. One step is left: "
+        + "turn Bluetooth off and on again, because Windows only re-reads that record when the "
+        + "radio cycles. The percent appears within a minute or two.\n\n"
+        + "Running this again later is safe - it reports the unlock as already applied and "
+        + "changes nothing.";
+
+    // The script's own last lines, not a guess at what an exit code meant. The
+    // tail is included because the elevated console is hidden, so this dialog
+    // and debug.log are the only places its words can appear.
+    internal static string KeyboardSdpFailureMessage(int exitCode, string logPath, string? logTail)
+    {
+        var head = exitCode switch
+        {
+            KeyboardPatchExitNoRecord =>
+                "No Bluetooth record for this keyboard carries the battery report, so nothing "
+                + "was changed. Windows rebuilds that record when the keyboard re-pairs, so "
+                + "pairing it again and retrying is the next thing to try.",
+            KeyboardPatchExitNotPatched =>
+                "None of this keyboard's battery records could be unlocked, so nothing was "
+                + "changed. The log below says why for each one - a descriptor shape the unlock "
+                + "does not recognise, or a record Windows would not let it read, back up or write.",
+            KeyboardPatchExitCacheUnreadable =>
+                "Nothing in this keyboard's Bluetooth cache could be read, so the unlock could "
+                + "not even look at a record: Windows refused to open the cache itself. That is "
+                + "a permissions problem with this PC's registry, not a fault of the keyboard or "
+                + "its Bluetooth record.",
+            KeyboardPatchExitPartial =>
+                "Part of this keyboard's Bluetooth cache was unlocked, but not all of it. "
+                + "Turn Bluetooth off and on again - the percent may already appear. If it "
+                + "does not, please report the log below.",
+            // An exit code this app does not name includes PowerShell's own 1,
+            // which can land before the registry was opened at all or after one
+            // record has already been rewritten.
+            _ =>
+                $"The battery unlock stopped with exit code {exitCode} before it could report "
+                + $"what it did. {UnfinishedRunState}",
+        };
+
+        return WithLogTail(head, logPath, logTail);
+    }
+
+    // A throw out of the elevated run reports the same state an unnamed exit
+    // code does, with the exception's own words in place of the code.
+    internal static string KeyboardSdpFailureMessage(string failure, string logPath, string? logTail) =>
+        WithLogTail(
+            $"The battery unlock could not be run to the end. {UnfinishedRunState}\n\n{failure}",
+            logPath,
+            logTail);
+
+    // What any stop without a report leaves behind: the script patches record
+    // by record, so one may already be rewritten, and it backs up the original
+    // bytes of every record it touches before it writes.
+    const string UnfinishedRunState =
+        "Part of this keyboard's Bluetooth cache may already carry the unlock. The original "
+        + "bytes of every record it touched are backed up in the log's own directory.";
+
+    // Where the log is, and that a missing one is itself worth reporting.
+    static string WithLogTail(string head, string logPath, string? logTail) =>
+        head + $"\n\nLog: {logPath}" + (string.IsNullOrWhiteSpace(logTail)
+            ? "\n\nThe run left no readable log at that path, which is itself worth reporting."
+            : $"\n\n{logTail}");
+
+    // Last lines of the run log, if it is there at all; null when it is not,
+    // which the caller's dialog says in so many words.
+    internal static string? ReadPatchLogTail(string path, int maxLines = 12)
+    {
+        try
+        {
+            if (!File.Exists(path))
+                return null;
+            var lines = File.ReadAllLines(path);
+            var from = Math.Max(0, lines.Length - maxLines);
+            return string.Join("\n", lines[from..]).Trim();
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"DRIVER_SDP_LOG_UNREADABLE err={ex.Message}");
+            return null;
+        }
     }
 
     // States what runs, what it changes, that it needs one administrator
@@ -718,22 +867,152 @@ foreach ($id in $restart) {
         "Re-pairing the keyboard can undo it.\n\n" +
         "OK continues. Cancel aborts.";
 
-    internal static async Task<string> DownloadV3DefaultBranchAsync(CancellationToken ct)
+    // Where a verified pull leaves the package. Only the first 12 characters
+    // of the commit are spent here: GitHub's archive already names its own
+    // root <repo>-<40 hex>, and the script the elevated step runs has to stay
+    // inside MAX_PATH. The digest, not the folder name, is the trust boundary.
+    internal static string V3PackageDir => Path.Combine(
+        CacheRoot,
+        $"{DriverPackageCatalog.V3RepoName}-{DriverPackageCatalog.V3RepoCommit[..12]}");
+
+    // The version before the pin cached its unverified pull as
+    // <repo>-main, and moving the pin leaves the previous <repo>-<prefix>
+    // behind. Nothing reads either any more, but bytes nobody checked must
+    // not sit in a user-writable directory for good, so a verified pull
+    // sweeps every sibling that is not the one it just wrote. Scoped to the
+    // v3 package's own names: nothing else in the cache is touched.
+    internal static void PurgeStalePackageDirs(string cacheRoot, string keepDir)
     {
-        Directory.CreateDirectory(CacheRoot);
-        var zipPath = Path.Combine(CacheRoot, $"{DriverPackageCatalog.V3RepoName}-{DriverPackageCatalog.V3RepoRef}.zip");
-        var extractDir = Path.Combine(CacheRoot, $"{DriverPackageCatalog.V3RepoName}-{DriverPackageCatalog.V3RepoRef}");
+        if (!Directory.Exists(cacheRoot))
+            return;
+
+        var keep = Path.GetFullPath(keepDir).TrimEnd(Path.DirectorySeparatorChar);
+        foreach (var dir in Directory.EnumerateDirectories(
+            cacheRoot, $"{DriverPackageCatalog.V3RepoName}-*", SearchOption.TopDirectoryOnly))
+        {
+            if (string.Equals(
+                Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar),
+                keep,
+                StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+                Logger.Log($"DRIVER_CACHE_PURGED path={dir}");
+            }
+            catch (IOException ex)
+            {
+                Logger.Log($"DRIVER_CACHE_PURGE_FAILED path={dir} error={ex.Message}");
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                Logger.Log($"DRIVER_CACHE_PURGE_FAILED path={dir} error={ex.Message}");
+            }
+        }
+    }
+
+    // The one pull-and-refuse path shared by all three V3 menu items: a
+    // refused package or a failed download is reported to the user here and
+    // turned into the outcome the caller returns. Null means the cache holds
+    // the verified package and the caller may go on to elevate.
+    private static async Task<InstallOutcome?> TryPullPinnedPackageAsync(CancellationToken ct)
+    {
+        DriverPackageRefusal? refusal;
+        try
+        {
+            refusal = await DownloadV3PinnedPackageAsync(ct);
+        }
+        catch (Exception ex)
+        {
+            ShowBlocked($"Could not pull {DriverPackageCatalog.V3RepoUrl}. {ex.Message}");
+            return InstallOutcome.Failed;
+        }
+
+        if (refusal is null)
+            return null;
+
+        ShowBlocked(refusal.Message);
+        return refusal.Outcome;
+    }
+
+    // The pinned zip is downloaded to a temporary file OUTSIDE the driver
+    // cache, hashed there, and only then extracted: a package that does not
+    // match DriverPackageCatalog.V3ZipSha256 never reaches the cache the
+    // elevated step reads from, and is never unpacked or executed. A null
+    // return is the only thing that lets a caller read V3PackageDir.
+    internal static async Task<DriverPackageRefusal?>
+        DownloadV3PinnedPackageAsync(CancellationToken ct)
+    {
         var url = DriverPackageCatalog.V3ZipUrl;
+        var staged = Path.Combine(
+            Path.GetTempPath(),
+            $"{DriverPackageCatalog.V3RepoName}-{Guid.NewGuid():N}.zip");
 
         Logger.Log($"DRIVER_PULL url={url}");
-        await using (var net = await Http.GetStreamAsync(url, ct))
-        await using (var file = File.Create(zipPath))
-            await net.CopyToAsync(file, ct);
+        try
+        {
+            await using (var net = await Http.GetStreamAsync(url, ct))
+            await using (var file = File.Create(staged))
+                await net.CopyToAsync(file, ct);
 
+            var integrity = ExtractVerifiedPackage(
+                staged, DriverPackageCatalog.V3ZipSha256, V3PackageDir);
+            if (DriverPackageVerifier.RefusalFor(integrity) is { } refusal)
+            {
+                Logger.Log(
+                    $"DRIVER_PULL_REFUSED status={integrity.Status} " +
+                    $"expected={integrity.ExpectedDigest} actual={integrity.ActualDigest}");
+                return refusal;
+            }
+
+            PurgeStalePackageDirs(CacheRoot, V3PackageDir);
+            Logger.Log(
+                $"DRIVER_PULL_VERIFIED commit={DriverPackageCatalog.V3RepoCommit} " +
+                $"sha256={integrity.ActualDigest}");
+            return null;
+        }
+        finally
+        {
+            // Best effort: a staging file that cannot be deleted must not turn
+            // a verified install into a reported download failure. It is still
+            // recorded - a refused payload left behind in %TEMP%, and every
+            // retry's copy of it, has to be traceable to a line in the log.
+            try
+            {
+                if (File.Exists(staged))
+                    File.Delete(staged);
+            }
+            catch (IOException ex)
+            {
+                Logger.Log($"DRIVER_STAGE_ORPHANED path={staged} error={ex.Message}");
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                Logger.Log($"DRIVER_STAGE_ORPHANED path={staged} error={ex.Message}");
+            }
+        }
+    }
+
+    // Extracts only what hashes to the pin. A package that fails leaves the
+    // target directory exactly as it was - including a copy that did pass a
+    // check - and creates nothing. One open handle spans the hash and the
+    // extraction, so what is unpacked is what was hashed.
+    internal static PackageIntegrityResult ExtractVerifiedPackage(
+        string zipPath, string? expectedSha256, string extractDir)
+    {
+        using var zip = File.OpenRead(zipPath);
+        var integrity = DriverPackageVerifier.Verify(expectedSha256, zip);
+
+        if (!integrity.Verified)
+            return integrity;
+
+        zip.Position = 0;
+        using var archive = new ZipArchive(zip, ZipArchiveMode.Read);
         if (Directory.Exists(extractDir))
             Directory.Delete(extractDir, recursive: true);
-        ZipFile.ExtractToDirectory(zipPath, extractDir);
-        return extractDir;
+        archive.ExtractToDirectory(extractDir);
+        return integrity;
     }
 
     // PATH-A patched applewirelessmouse.sys. Blocks KMDF lookup from picking
@@ -764,7 +1043,8 @@ foreach ($id in $restart) {
             && n.EndsWith("/" + DriverPackageCatalog.KmdfUninstallCmdName, StringComparison.OrdinalIgnoreCase);
     }
 
-    // Install-KMDF.cmd under v2-kmdf-driver only. Null if default branch has not landed it.
+    // Install-KMDF.cmd under v2-kmdf-driver only. Null if the pinned commit
+    // does not carry it.
     internal static string? FindKmdfOneClick(string extractRoot, string pathInRepo)
     {
         if (!Directory.Exists(extractRoot))
@@ -886,9 +1166,12 @@ foreach ($id in $restart) {
         foreach (var p in names)
             if (File.Exists(p)) return p;
 
+        // Only a checkout ancestor counts: what this returns is run elevated
+        // (DriverPackageCatalog.IsSourceCheckout).
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         for (var i = 0; i < 6 && dir is not null; i++, dir = dir.Parent)
         {
+            if (!DriverPackageCatalog.IsSourceCheckout(dir.FullName)) continue;
             var candidate = Path.Combine(dir.FullName, DriverPackageCatalog.KeyboardPatchScriptPath);
             if (File.Exists(candidate)) return candidate;
         }
@@ -959,10 +1242,22 @@ foreach ($id in $restart) {
     internal static bool IsUacDeclined(Exception ex) =>
         ex is System.ComponentModel.Win32Exception w && w.NativeErrorCode == 1223;
 
-    // internal so the signing paths can reuse the one elevated-launch path this
-    // repo has: Verb=runas, wait for exit, non-zero exit throws, and a declined
-    // UAC prompt surfaces as Win32 1223 for IsUacDeclined above.
-    internal static void RunElevated(
+    static void RunElevated(
+        string fileName,
+        string arguments,
+        TimeSpan? timeout = null,
+        string? workingDirectory = null,
+        ProcessWindowStyle windowStyle = ProcessWindowStyle.Hidden)
+    {
+        var exitCode = RunElevatedExitCode(fileName, arguments, timeout, workingDirectory, windowStyle);
+        if (exitCode != 0)
+            throw new InvalidOperationException($"{Path.GetFileName(fileName)} exited {exitCode}.");
+    }
+
+    // Same launch, exit code returned instead of thrown. A caller that knows
+    // what its script's codes MEAN reports them; everything else keeps the
+    // throwing form above, where any non-zero exit is simply a failure.
+    static int RunElevatedExitCode(
         string fileName,
         string arguments,
         TimeSpan? timeout = null,
@@ -987,19 +1282,30 @@ foreach ($id in $restart) {
             try { p.Kill(entireProcessTree: true); } catch { /* ignore */ }
             throw new InvalidOperationException($"{fileName} timed out.");
         }
-        if (p.ExitCode != 0)
-            throw new InvalidOperationException($"{Path.GetFileName(fileName)} exited {p.ExitCode}.");
+        return p.ExitCode;
     }
 
     // Offer* returns its outcome instead of throwing it, so the explanation
     // has to be shown here or the user never sees why nothing happened.
     static void ShowBlocked(string message)
     {
-        Logger.Log($"DRIVER_BLOCKED err={message}");
+        Logger.Log($"DRIVER_BLOCKED err={message.Replace("\n", " ").Replace("\r", " ")}");
         System.Windows.Forms.MessageBox.Show(
             message,
             "Magic Tray",
             System.Windows.Forms.MessageBoxButtons.OK,
             System.Windows.Forms.MessageBoxIcon.Error);
+    }
+
+    // The counterpart to ShowBlocked for a state that is not a fault: nothing
+    // failed, and there is one more step the user has to take.
+    static void ShowInfo(string message)
+    {
+        Logger.Log($"DRIVER_INFO msg={message.Replace("\n", " ").Replace("\r", " ")}");
+        System.Windows.Forms.MessageBox.Show(
+            message,
+            "Magic Tray",
+            System.Windows.Forms.MessageBoxButtons.OK,
+            System.Windows.Forms.MessageBoxIcon.Information);
     }
 }

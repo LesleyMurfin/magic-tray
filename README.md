@@ -56,7 +56,7 @@ What happens after you confirm depends on the device:
 
 | Your device | Menu item | What the tray then does |
 |---|---|---|
-| Magic Mouse 2024, USB-C, `0323` | `KMDF` | Nothing yet. The community-built driver isn't published, so this reports that it can't find it |
+| Magic Mouse 2024, USB-C, `0323` | `KMDF` | Downloads the pinned package, asks for one administrator approval and runs its installer — which stops, because no signed driver binary has been published yet. Nothing is installed |
 | Magic Mouse 2024, USB-C, `0323` | `Patched Apple driver` | Runs the patched-Apple route. You get scrolling **or** battery, never both. Unconfirmed |
 | Magic Mouse 2024, USB-C, `0323` | `Stock Windows` | Puts the standard Windows driver back |
 | Magic Mouse v1 `030D`, v2 `0269`, Apple Wireless Mouse `0310` | `Boot Camp` | Opens the download page. You run the file yourself |
@@ -69,7 +69,7 @@ The patched-Apple route needs a Windows startup setting that allows drivers Micr
 
 How the tray works out whether that setting matters to you: it reads the signatures on the driver file your device is bound to right now, not the model code and not the way you installed it. Windows loads a file when **any one** of its signatures is trusted, and Apple's `applewirelessmouse.sys` carries a test certificate of its own **plus** two valid Microsoft Windows Hardware Compatibility Publisher countersignatures, so wherever that file is the bound one, nothing has to be switched off. The setting is only real when the bound file is signed by nothing but itself — the community-built KMDF driver, or a binary somebody patched and re-signed. The same file name can read either way, so a 2024 mouse handed back to stock Windows, or running Apple's signed file, raises nothing here either. A file the tray can read no signature from at all — stock Windows drivers are signed in a catalogue, not inside the file — is reported as unknown, and unknown never claims a driver went unchecked (`MagicMouseTray/SystemConfigChecker.cs`).
 
-The `KMDF` item is wired up and waiting, but the driver it would install [isn't on that branch yet](https://github.com/LesleyMurfin/magic-mouse-v3-windows-fix/tree/main/v2-kmdf-driver), so picking it reports the missing file and stops — it never switches you to the patched-Apple route instead. Until it ships, a 2024 mouse gets battery percent from the tray and no scrolling fix worth recommending. Helping that along is what [Support](https://magictray.app/funding.html) is for.
+The `KMDF` item is wired up and waiting, but the [pinned package](https://github.com/LesleyMurfin/magic-mouse-v3-windows-fix/tree/321164d1a4e15945d2dca52f096db41b763bd944/v2-kmdf-driver) carries the driver's source and its INF and no signed driver binary, so picking it asks for administrator approval, the vendor installer stops at its own signature gate, and the tray reports that failure — it never switches you to the patched-Apple route instead. Until a signed build ships, a 2024 mouse gets battery percent from the tray and no scrolling fix worth recommending. Helping that along is what [Support](https://magictray.app/funding.html) is for.
 
 ---
 
@@ -79,7 +79,7 @@ The `KMDF` item is wired up and waiting, but the driver it would install [isn't 
 |---|---|---|
 | Mouse battery in the tray | Yes | Yes |
 | Keyboard battery | Yes, after a one-time unlock you run | Yes |
-| Trackpad battery | Yes. No scroll or gesture driver. | Yes, plus a paid trackpad suite |
+| Trackpad battery | Yes, though no tester has confirmed it yet. No scroll or gesture driver. | Yes, plus a paid trackpad suite |
 | Battery warnings | Yes, at 10, 5 and 1 percent. See [docs/ALERTS.md](docs/ALERTS.md). | Customizable percent alerts |
 | Help with mouse scrolling | Yes, after you pick it and confirm | Yes, with its own drivers |
 | Has Microsoft checked the driver? | Depends on the bound file, not the model. Apple's driver still passes, however you installed it, and stock Windows drivers are Microsoft's own. The community KMDF build is signed only by itself, so that is the one needing the Windows startup setting. | Yes. Works with Secure Boot on. |
@@ -134,7 +134,7 @@ Right-click the tray icon.
 | Refresh Now | Immediate battery read |
 | Diagnostics | Logs, test notification, capture scripts |
 | Help/Documentation | Alerts doc, this repo, report a bug (pre-filled diagnostics), request a feature |
-| ★ Star on GitHub | Opens this repo so you can press Star there. The row then reads ★ Thanks for the support! and stays that way. No sign-in, no token, and the app never asks GitHub whether you starred it. |
+| Show your support | **★ Star on GitHub** opens this repo so you can press Star there; the row then reads ★ Thanks for the support! and stays that way. No sign-in, no token, and the app never asks GitHub whether you starred it. **Website** opens [magictray.app](https://magictray.app/). |
 | Quit | Exit |
 
 Footer: **Magic Tray 1.1.0**.
@@ -149,7 +149,7 @@ Catalog: [`KnownMice`](MagicMouseTray/MouseBatteryDevice.cs) (CI: [`EveryKnownMo
 
 | Model | Code Windows shows | For scrolling | Battery | Confirmed by a tester? |
 |---|---|---|---|---|
-| Magic Mouse 2024 (USB-C) | `0323` | Nothing the tray can install today. The [community-built driver](https://github.com/LesleyMurfin/magic-mouse-v3-windows-fix/tree/main/v2-kmdf-driver) is not on that branch, so the `KMDF` item tells you it can't find it and stops. The fallback is the patched Apple driver: scrolling **or** battery percent, never both, and nobody has confirmed it | Yes | Yes |
+| Magic Mouse 2024 (USB-C) | `0323` | Nothing the tray can install today. The [community-built driver](https://github.com/LesleyMurfin/magic-mouse-v3-windows-fix/tree/321164d1a4e15945d2dca52f096db41b763bd944/v2-kmdf-driver) has no signed binary in the pinned package, so the `KMDF` item takes one administrator approval and then reports the installer's own failure. The fallback is the patched Apple driver: scrolling **or** battery percent, never both, and nobody has confirmed it | Yes | Yes |
 | Magic Mouse v1 (AA batteries) | `030D` | [Apple's own driver](https://github.com/tealtadpole/MagicMouse2DriversWin11x64), which you download and run | Yes | Yes |
 | Magic Mouse v2 (Lightning) | `0269` | [Apple's own driver](https://github.com/tealtadpole/MagicMouse2DriversWin11x64), which you download and run | Yes | Should work, nobody has confirmed it yet |
 | Apple Wireless Mouse (AA batteries) | `0310` | [Apple's own driver](https://github.com/tealtadpole/MagicMouse2DriversWin11x64), which you download and run | Yes | Should work, nobody has confirmed it yet |
@@ -162,7 +162,7 @@ The 2024 mouse has three choices in the menu, and they aren't equal:
 | `Patched Apple driver` | One or the other, never both | One or the other, never both | Yes |
 | `Stock Windows` | No | Usually yes | No |
 
-The first one is wired up and waiting. The driver isn't on the linked branch, so picking it tells you it can't be found and stops there; it never quietly runs the second one for you instead. That leaves the patched Apple driver as the only route to scrolling today, and it's a poor one: scrolling or battery percent, never both, it needs the Windows startup setting and Memory integrity off, and nobody has confirmed it works. Those two prerequisites the tray sets up itself from one **Fix driver signing** confirmation; Secure Boot is firmware, so that one step happens in your PC's UEFI setup screen, which the app reboots you into. Until the community-built driver ships, `Stock Windows` plus the tray's battery percent is the setup we'd recommend. Why this mouse is the awkward one: [The 2024 mouse](https://magictray.app/v3.html).
+The first one is wired up and waiting. The pinned package carries that driver's installer but no signed build of the driver itself, so picking it takes one administrator approval, runs the installer and reports the failure it stops with; it never quietly runs the second one for you instead. That leaves the patched Apple driver as the only route to scrolling today, and it's a poor one: scrolling or battery percent, never both, it needs the Windows startup setting and Memory integrity off, and nobody has confirmed it works. Those two prerequisites the tray sets up itself from one **Fix driver signing** confirmation; Secure Boot is firmware, so that one step happens in your PC's UEFI setup screen, which the app reboots you into. Until the community-built driver ships, `Stock Windows` plus the tray's battery percent is the setup we'd recommend. Why this mouse is the awkward one: [The 2024 mouse](https://magictray.app/v3.html).
 
 Where each of those answers comes from, model by model and driver by driver, with the measurement behind it and every untested cell labelled as untested: [docs/DRIVER-MATRIX.md](docs/DRIVER-MATRIX.md).
 
@@ -205,19 +205,22 @@ Reports so far: [docs/TESTED.md](docs/TESTED.md). Which trackpad is yours: [Whic
 Your keyboard keeps the standard Windows Bluetooth driver. There's no Apple software to install, and no Windows startup setting to change. One unlock turns the percent on.
 
 - In the tray, open your keyboard and click **Fix battery reads**. Magic Tray finds the keyboard's Bluetooth address on its own, asks your permission, then runs the unlock.
-- Prefer to run it yourself? Every release ships `Install-KeyboardBattery.cmd`. Right-click it and pick **Run as administrator**.
-- Turn Bluetooth off and on again, and the percent appears.
+- Prefer to run it yourself? Every release attaches `Install-KeyboardBattery.cmd` and `kbd-patch-cachedservices.ps1` as separate files, and the wrapper looks for the script next to itself - download **both** into the same folder, or take the `MagicTray-<tag>-win-x64.zip`, whose `scripts\` folder already holds the pair. The wrapper needs the keyboard's address, so right-clicking it and picking **Run as administrator** only prints its usage and stops: open an **administrator** Command Prompt in that folder and run `Install-KeyboardBattery.cmd -Mac aabbccddeeff`.
+- **Turn Bluetooth off and on again.** This step is required: `hidbth` re-reads the keyboard's cached record only when the radio cycles, so until then the percent stays blocked even though the unlock is in the registry.
+- Running **Fix battery reads** again is safe. A keyboard that already carries the unlock is reported as already done and nothing is written, so a second run can't break anything.
 - Re-pairing the keyboard erases the unlock. Run **Fix battery reads** once more. Until you do, the tray lists the keyboard and shows the battery as blocked.
+- A run that starts writes a log to `%APPDATA%\MagicMouseTray\kbd-patch-<stamp>.log` (`%TEMP%\MagicMouseTray\` instead, on the rare PC where `%APPDATA%` isn't set); if that file can't be written, the reason is printed in the Command Prompt window when you run the script by hand, and a run started from the tray reports that it left no readable log at that path. If the unlock won't apply, attach the log to your bug report - it holds the reason.
+- Before a record is changed, its original bytes are saved in the same directory as the log, as `backup-<subkey>-<value>-<stamp>.bin`. Nothing outside that directory and the keyboard's own cached record is touched.
 
 Full page, including what the unlock changes: [Keyboard battery](https://magictray.app/keyboard.html#unlock).
 
-Running the script from a clone rather than a release needs the keyboard's Bluetooth address:
+Running the script from a clone rather than a release:
 
 ```powershell
 .\scripts\kbd-patch-cachedservices.ps1 -Mac aabbccddeeff
 ```
 
-`-Mac` is required and has no default. Device Manager → Bluetooth → your keyboard → Details → **Bluetooth device address**.
+`-Mac` is required and has no default, for the script and for the wrapper alike. Device Manager → Bluetooth → your keyboard → Details → **Bluetooth device address** (12 hex digits; colons are optional). Add `-DryRun` to compute the patched bytes, save them beside the backups and write nothing to the registry.
 
 ---
 
@@ -249,7 +252,7 @@ Magic Tray shows **nothing at all** for your device? That's a different form: [t
 Windows moves the pointer on a Magic Mouse without any help. One-finger scrolling needs a driver, and which one depends on your mouse.
 
 - **Magic Mouse v1, v2 and the Apple Wireless Mouse.** Apple wrote a Windows driver for these years ago and it still works. Apple calls it Boot Camp. The tray's `Boot Camp` item opens [tealtadpole's download page](https://github.com/tealtadpole/MagicMouse2DriversWin11x64), and you install the file from there. Nothing about Windows changes. Eight steps, with pictures of each: [the easy path](https://magictray.app/drivers.html#v1v2).
-- **Magic Mouse 2024 (USB-C).** Apple's old driver doesn't cover this one, so scrolling needs a different driver. The community-built one isn't finished yet, so there's nothing to download for it today. One other route exists, a patched version of Apple's driver, and it makes you choose: scrolling or battery percent, never both. It also needs a Windows startup setting changed and Memory integrity off — the tray does both for you after one confirmation, and reboots you into UEFI setup for Secure Boot, which no Windows program can change — and nobody has confirmed it works yet. What's happening and why: [the hard path](https://magictray.app/drivers.html#v3).
+- **Magic Mouse 2024 (USB-C).** Apple's old driver doesn't cover this one, so scrolling needs a different driver. The community-built one isn't finished yet: the pinned package carries its installer but no signed driver binary, so picking `KMDF` takes one administrator approval, runs that installer and reports the failure it stops with. One other route exists, a patched version of Apple's driver, and it makes you choose: scrolling or battery percent, never both. It also needs a Windows startup setting changed and Memory integrity off — the tray does both for you after one confirmation, and reboots you into UEFI setup for Secure Boot, which no Windows program can change — and nobody has confirmed it works yet. What's happening and why: [the hard path](https://magictray.app/drivers.html#v3).
 
 There are two ways to put that older-mouse driver in place, and both end on the same Apple file with the same Microsoft countersignature, so **neither of them needs the Windows startup setting**. One is Apple's driver package: you install the `.inf` from [tealtadpole's download page](https://github.com/tealtadpole/MagicMouse2DriversWin11x64), which is what the tray's `Boot Camp` item opens. The other is [sbagirici's script](https://github.com/sbagirici/apple-magic-mouse-scroll-fix-windows), which copies the same `applewirelessmouse.sys` into place, registers the service by hand and names it as a filter on the device itself, so it never needs your mouse to be listed in Apple's `.inf`. Magic Tray does not run that second one for you; it just reads the result like any other bound driver. Neither way goes near Apple's Boot Camp *installer*, which is the piece that refuses to run when the PC is not a Mac - the driver inside it is fine on ordinary hardware. Both routes side by side: [docs/DRIVER-MATRIX.md](docs/DRIVER-MATRIX.md#the-two-install-routes-for-the-apple-filter).
 
@@ -264,7 +267,7 @@ Getting the 2024 driver checked by Microsoft would remove the startup setting fo
 ## FAQ
 
 **Does the Magic Mouse 2024 (USB-C) work on Windows 10 and Windows 11?**  
-The battery percent does, with no driver at all. Scrolling doesn't yet. It needs the community-built driver, and that driver is not on the linked branch, so the tray's `KMDF` item tells you it can't find it and stops. The fallback is the patched Apple driver, which gives you scrolling **or** battery percent, never both, needs a Windows startup setting the tray can set up for you after one confirmation, and has never been confirmed by a tester. [The 2024 mouse](https://magictray.app/v3.html) explains why.
+The battery percent does, with no driver at all. Scrolling doesn't yet. It needs the community-built driver, and the pinned package carries that driver's installer but no signed build of the driver itself, so the tray's `KMDF` item takes one administrator approval, runs the installer and reports the failure it stops with. Nothing is installed. The fallback is the patched Apple driver, which gives you scrolling **or** battery percent, never both, needs a Windows startup setting the tray can set up for you after one confirmation, and has never been confirmed by a tester. [The 2024 mouse](https://magictray.app/v3.html) explains why.
 
 **Will Magic Tray change a driver on its own?**  
 No. You pick the item, a dialog asks you, and only then does anything happen. For the older mice and the AA trackpad it opens a download page and installs nothing.
@@ -299,7 +302,7 @@ The exe filename stays `MagicMouseTray.exe`. The product name is **Magic Tray**.
 
 `main` takes no direct pushes: everything lands through a pull request, and nine checks have to pass first — build and tests, publish and packaging, PowerShell lint, workflow lint, CodeQL, site checks, version sync, winget manifest, DCO sign-off. All nine run on every PR. What each one does, and how to run it locally, is in [.github/workflows/README.md](.github/workflows/README.md).
 
-KMDF sources live in [magic-mouse-v3-windows-fix](https://github.com/LesleyMurfin/magic-mouse-v3-windows-fix) (`v2-kmdf-driver/`). This repo does not vendor that driver. `DriverInstaller.OfferV3KmdfInstallAsync` snapshots that repo's default branch (`DriverPackageCatalog.V3RepoRef` = `main`) and would run `v2-kmdf-driver/Install-KMDF.cmd` elevated after the user's OK. That file is not on the branch — as of 2026-09-16 the whole `v2-kmdf-driver/` tree on `main` is one `README.md` — so the call reports the missing script and returns `InstallOutcome.Unavailable` (`DriverInstaller.cs:378-390`). It never falls back to `v1-binary-patch/installer/Install-MagicMousePatch.ps1` and never patches `applewirelessmouse.sys`. When the script does land, the snapshot is the branch tip, not a pinned checksum-verified release.
+KMDF sources live in [magic-mouse-v3-windows-fix](https://github.com/LesleyMurfin/magic-mouse-v3-windows-fix) (`v2-kmdf-driver/`). This repo does not vendor that driver. `DriverInstaller.OfferV3KmdfInstallAsync` downloads one immutable commit of that repo (`DriverPackageCatalog.V3RepoCommit`, cut from `main`), checks the downloaded zip against the pinned `DriverPackageCatalog.V3ZipSha256` before it is written into the driver cache, extracted or run, and runs `v2-kmdf-driver/Install-KMDF.cmd` elevated after the user's OK. Bytes that do not match the pin are refused as `InstallOutcome.IntegrityFailed` with nothing extracted and nothing executed (`DriverInstaller.DownloadV3PinnedPackageAsync`). That cmd **is** in the pinned commit, so the elevated branch is the one taken: the user gets a UAC prompt, `Install-KMDF.ps1` runs and writes `C:\ProgramData\MagicMouseDriver\install.log` and `RESULT.txt`, and it then stops at the vendor's own gate — that commit carries `MagicMouseDriver-kmdf-204-scroll.inf` but no signed `.sys`/`.cat`, so the script throws `Missing ... MagicMouseDriver-kmdf-204-scroll.sys - WDK build, then Freeze-KmdfArtifact.ps1.` and exits 1, which the tray reports as `InstallOutcome.Failed`. So the pinned package cannot install a working KMDF driver today; what it gives is an admin prompt and a stated failure, not a silent no-op. It never falls back to `v1-binary-patch/installer/Install-MagicMousePatch.ps1` and never patches `applewirelessmouse.sys`. Moving to a newer snapshot means updating both the commit and the digest in `DriverPackageCatalog.cs`; `scripts/check-driver-pin.ps1` re-downloads the pinned archive on every pull request and fails if the two stop agreeing.
 
 The v1/v2 and `030E` paths never call `pnputil` to install: `OfferV1V2ScrollFix` and `OfferTrackpadV1BootCamp` open the documented GitHub page and stop. `OfferV1V2StockRestore` unbinds `applewirelessmouse` on that PID only, leaving `HidBth`.
 
@@ -330,6 +333,8 @@ After a dead wheel, a failed enable, or a charge/unplug: tray **Diagnostics → 
 
 CI builds on a `v*` tag: test, publish win-x64, optional Authenticode (`SIGN_PFX_*`), package, verify, then create the Release. `scripts/verify-release.ps1` must pass first, and it fails the build on a malformed archive rather than shipping one.
 
+**Cutting one: [`docs/RELEASING.md`](docs/RELEASING.md).** It is the whole procedure — preconditions, what each of the five version strings means, which files to promote and in what order, how to tag, how to verify the release that actually got published, and what v1.1.0 got wrong.
+
 **The primary asset is `MagicTray-<tag>-win-x64.zip`.** Download that, not the bare exe. Its layout exists to satisfy two script resolvers that disagree on order. `DriverInstaller.FindKeyboardPatchScript` tries `<exe folder>/scripts/<name>` first, then `<exe folder>/<name>`, then `scripts/<name>` in the exe folder and up to five folders above it. `DiagnosticScripts.Find` tries `<exe folder>/<name>` first and `<exe folder>/scripts/<name>` second, then walks the same six folders in that same root-before-`scripts` order. The ZIP puts every shipped script under `scripts/`, which both resolvers find — but because the diagnostic resolver looks beside the exe first, a same-named file dropped loose next to `MagicMouseTray.exe` wins over the shipped one:
 
 ```
@@ -348,7 +353,7 @@ Take the exe out of that folder on its own and the keyboard battery unlock and t
 
 `winget install MagicTray` installs the same archive as a portable package. Manifests and the submission flow are in [`packaging/winget/`](packaging/winget/README.md).
 
-The shipped release is **v1.1.0**, and that is the version the app footer and the website state. `MagicMouseTray/MagicMouseTray.csproj` currently carries `1.1.1` / `1.1.1.0`, which is unreleased. Note `verify-release.ps1` gates the tag against that `<Version>`, so the next tag must be `v1.1.1` or the csproj must be changed to match whatever you tag.
+The shipped release is **v1.1.0**, and that is the version the app footer and the website state. `MagicMouseTray/MagicMouseTray.csproj` currently carries `1.1.2` / `1.1.2.0`, which is unreleased. Note `verify-release.ps1` gates the tag against that `<Version>`, so the next tag must be `v1.1.2` or the csproj must be changed to match whatever you tag.
 
 ### Why the app is unsigned, and what fixes it
 
@@ -356,10 +361,10 @@ Signing secrets are empty, so v1.1.0 shipped without the Microsoft check and Win
 
 | Level | What it takes | What it removes |
 |---|---|---|
-| Unsigned (today) | nothing | nothing. SmartScreen warns on the app; the 2024-mouse driver needs test signing on and HVCI off (the tray does both after one confirmation) and Secure Boot off (firmware — the tray can only reboot you into UEFI setup) |
-| Authenticode OV or EV | a code-signing certificate from a public CA in a verified name, renewed yearly | the app's SmartScreen warning. EV clears it immediately, OV needs reputation to build |
-| Driver attestation | an EV certificate plus a Microsoft Partner Center account | lets the driver load with no test signing, no HVCI change and no Secure Boot trip — nothing to confirm, nothing to revert |
-| WHQL | attestation plus passing the Hardware Lab Kit test suite | Windows Update distribution |
+| Unsigned (today) | nothing | nothing. SmartScreen warns on the app; the 2024-mouse driver needs test signing on and HVCI off — the tray performs both after one confirmation — and Secure Boot off where it is on, which is firmware, so the tray can only reboot you into UEFI setup to do it there |
+| Authenticode OV or EV | a code-signing certificate from a public CA in a verified name, renewed yearly | names the publisher in the warning, and nothing more on its own. Neither OV nor EV clears SmartScreen: a newly signed binary starts at neutral reputation and the warning persists until file or publisher reputation accumulates, and renewing the certificate changes its thumbprint, which can reset that reputation ([SmartScreen reputation](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)) |
+| Driver attestation signing | an EV certificate plus a Microsoft Partner Center account. No Hardware Lab Kit run | removes the need for the fix altogether: the driver loads with no test signing, no HVCI change and no Secure Boot trip, so there is nothing to confirm and nothing to revert. Windows 10/11 desktop only — Windows Server blocks attestation-signed device and filter drivers. It does not confer "Certified" and is not eligible for retail Windows Update ([driver signing offerings](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings)) |
+| WHCP certification (historically "WHQL") | an EV certificate, Partner Center, and a passing Hardware Lab Kit test run. A separate offering, not a step above attestation | retail Windows Update distribution, which attestation cannot give ([driver signing offerings](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings)) |
 
 The pipeline is already wired: `scripts/sign-app.ps1` runs on `v*` tags when `SIGN_PFX_BASE64` and `SIGN_PFX_PASSWORD` exist. A self-signed PFX is not enough; it must be a real CA-issued certificate in a verified name, or Windows treats it as untrusted.
 
@@ -367,7 +372,7 @@ The pipeline is already wired: `scripts/sign-app.ps1` runs on `v*` tags when `SI
 
 ## Credits
 
-The LowerFilter sandwich (app → Windows HID → **filter** → Bluetooth → mouse) is from [sbagirici/apple-magic-mouse-scroll-fix-windows](https://github.com/sbagirici/apple-magic-mouse-scroll-fix-windows). That diagram is why the v1/v2 scroll path is understandable. **Please star their repo.** We redraw it on [the 2024 mouse page](https://magictray.app/v3.html#sbagirici). Their installer is for v1/v2 with Apple's signed `applewirelessmouse.sys`. The Magic Mouse 2024 (`0323`) needs a different driver, and the KMDF one in [magic-mouse-v3-windows-fix](https://github.com/LesleyMurfin/magic-mouse-v3-windows-fix) is [still being built](https://github.com/LesleyMurfin/magic-mouse-v3-windows-fix/tree/main/v2-kmdf-driver) — nothing to install there yet.
+The LowerFilter sandwich (app → Windows HID → **filter** → Bluetooth → mouse) is from [sbagirici/apple-magic-mouse-scroll-fix-windows](https://github.com/sbagirici/apple-magic-mouse-scroll-fix-windows). That diagram is why the v1/v2 scroll path is understandable. **Please star their repo.** We redraw it on [the 2024 mouse page](https://magictray.app/magic-mouse-2024.html#sbagirici). Their installer is for v1/v2 with Apple's signed `applewirelessmouse.sys`. The Magic Mouse 2024 (`0323`) needs a different driver, and the KMDF one in [magic-mouse-v3-windows-fix](https://github.com/LesleyMurfin/magic-mouse-v3-windows-fix) is [still being built](https://github.com/LesleyMurfin/magic-mouse-v3-windows-fix/tree/main/v2-kmdf-driver) — nothing to install there yet.
 
 v1/v2 Boot Camp INF packaging: [tealtadpole/MagicMouse2DriversWin11x64](https://github.com/tealtadpole/MagicMouse2DriversWin11x64).
 

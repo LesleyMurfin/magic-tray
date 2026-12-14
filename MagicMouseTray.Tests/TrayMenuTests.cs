@@ -487,9 +487,22 @@ public class TrayMenuTests
         Assert.DoesNotContain("not been read yet", text, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("not read yet", text, StringComparison.OrdinalIgnoreCase);
 
-        // The predictions still follow the reading, in their own block.
-        foreach (var row in DriverAdviceView.OptionRows(kind, pid))
+        // The predictions still follow the reading, in their own block - and
+        // they are the PATCHED keyboard's, because the dialog was given the
+        // patch state and a patched keyboard's battery was measured.
+        foreach (var row in DriverAdviceView.OptionRows(kind, pid, SdpPatchState.Applied))
             Assert.Contains(row, text, StringComparison.Ordinal);
+
+        // An unpatched keyboard earns no such claim: its rows are different,
+        // and they are what its own dialog carries.
+        var unpatched = TrayMenu.AdviceDialogText(
+            kind, pid, status: null, Keyboard0239, SdpPatchState.NotApplied);
+        var unpatchedRows = DriverAdviceView.OptionRows(kind, pid, SdpPatchState.NotApplied);
+        Assert.NotEqual(
+            DriverAdviceView.OptionRows(kind, pid, SdpPatchState.Applied),
+            unpatchedRows);
+        foreach (var row in unpatchedRows)
+            Assert.Contains(row, unpatched, StringComparison.Ordinal);
     }
 
     // The menu row is the short form and the dialog is the long one. Whatever
@@ -563,8 +576,9 @@ public class TrayMenuTests
     {
         // Secure Boot, Memory integrity and Test Mode are three gates in front
         // of ONE question - will Windows load this self-signed driver - and one
-        // confirmed action answers all three (AGENTS.md:76). A row that fell
-        // out of this set would get the read-only dialog instead, and the user
+        // confirmed action answers all three (AGENTS.md "Hard product
+        // constraints": the driver-signing bullet). A row that fell out of this
+        // set would get the read-only dialog instead, and the user
         // would be left to fix that gate by hand after being promised she would
         // not have to.
         Assert.True(TrayMenu.IsSigningFact(SystemConfigChecker.TestModeFactId));
@@ -591,6 +605,42 @@ public class TrayMenuTests
                 ConfigSeverity.Advisory),
              Fact(SystemConfigChecker.SecureBootFactId, "Secure Boot is on",
                 ConfigSeverity.Advisory)]));
+    }
+
+    [Fact]
+    public void UndoRow_OnlyWhereThisAppHasSomethingToPutBack()
+    {
+        // Test signing on is this app's own doing and always earns the way out,
+        // whatever Memory integrity reads and whether or not the flag survived.
+        Assert.True(TrayMenu.SigningRevertHasWork(
+            true, SystemConfigChecker.HvciState.On, false));
+        Assert.True(TrayMenu.SigningRevertHasWork(true, null, false));
+
+        // The half-applied PC: the elevated pass wrote HVCI Enabled=0 and
+        // bcdedit was then refused, so test signing never came on. The flag was
+        // written when the user accepted the plan, so the undo is still there.
+        Assert.True(TrayMenu.SigningRevertHasWork(
+            false, SystemConfigChecker.HvciState.Off, true));
+
+        // The user turned Memory integrity off herself and this app never ran.
+        // Offering an undo here would promise to put back a state this app
+        // never changed - and the plan behind it would turn a protection on
+        // that the owner deliberately turned off.
+        Assert.False(TrayMenu.SigningRevertHasWork(
+            false, SystemConfigChecker.HvciState.Off, false));
+
+        // The common OEM PC: Memory integrity was never configured at all, so
+        // there is no "off" to read and nothing to undo either way.
+        Assert.False(TrayMenu.SigningRevertHasWork(
+            false, SystemConfigChecker.HvciState.NotConfigured, true));
+        Assert.False(TrayMenu.SigningRevertHasWork(
+            null, SystemConfigChecker.HvciState.NotConfigured, false));
+
+        // Nothing read at all is no evidence, not an invitation to reboot.
+        Assert.False(TrayMenu.SigningRevertHasWork(null, null, true));
+        // An unreadable HVCI is not a measured Off, flag or no flag.
+        Assert.False(TrayMenu.SigningRevertHasWork(
+            false, SystemConfigChecker.HvciState.Unreadable, true));
     }
 
     [Fact]
@@ -627,7 +677,8 @@ public class TrayMenuTests
 
         // One Blocking config fact and no device fault: the row names it, and
         // the name stays behind the section prefix so it cannot be read as a
-        // measured fault on the device itself (ConfigFactView.cs:16-33).
+        // measured fault on the device itself (the PRECEDENCE note in
+        // ConfigFactView's file header).
         var configOnly = RepairPlanner.MenuLabel([], ConfigFactView.ProblemTitles([blocking, advisory]));
         Assert.NotEqual("No problems found", configOnly);
         Assert.StartsWith(ConfigFactView.SectionPrefix + ": ", configOnly, StringComparison.Ordinal);
@@ -943,6 +994,54 @@ public class TrayMenuTests
         Assert.Equal("ab...", TrayMenu.ClipTooltip("abcdefgh", 5));
         Assert.Equal(TrayMenu.TooltipMaxLength,
             TrayMenu.ClipTooltip(new string('x', 400)).Length);
+    }
+
+    // The tray never asks GitHub whether a star exists (Config.StarClicked
+    // only records that the user was handed the repo page), so the only thing
+    // the two labels may differ on is which one is being shown - and they
+    // must actually differ, or the click looks like it did nothing.
+    [Fact]
+    public void StarLabel_AsksBeforeTheTripAndThanksAfterIt()
+    {
+        var ask = TrayMenu.StarLabel(false);
+        var thanks = TrayMenu.StarLabel(true);
+
+        Assert.NotEqual(ask, thanks);
+        Assert.Contains("Star", ask, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Thanks", ask, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Thanks", thanks, StringComparison.OrdinalIgnoreCase);
+
+        // Neither may claim GitHub confirmed anything - nothing was contacted.
+        foreach (var label in new[] { ask, thanks })
+        {
+            Assert.DoesNotContain("starred", label, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("verified", label, StringComparison.OrdinalIgnoreCase);
+            // Both land in a ToolStripItem.Text, so both must survive the clamp.
+            Assert.Equal(label, TrayMenu.MenuText(label));
+        }
+    }
+
+    // The site is served from one origin (docs/CNAME, and the rel=canonical in
+    // docs/index.html). A host or path that drifts from it still loads, via a
+    // redirect, which is exactly why drift goes unnoticed.
+    [Fact]
+    public void SiteUrl_IsTheCanonicalOriginItself()
+    {
+        var site = new Uri(TrayMenu.SiteUrl);
+
+        Assert.Equal(Uri.UriSchemeHttps, site.Scheme);
+        Assert.Equal("magictray.app", site.Host);
+        Assert.Equal("/", site.AbsolutePath);
+        Assert.True(site.IsDefaultPort);
+        Assert.Equal(string.Empty, site.Query);
+        Assert.Equal(string.Empty, site.Fragment);
+        // The origin and nothing past it: no "www.", no deep link.
+        Assert.Equal(TrayMenu.SiteUrl, site.GetLeftPart(UriPartial.Authority) + "/");
+
+        // The site item and the star item are two different destinations; the
+        // star ask is the one that must go to GitHub.
+        Assert.NotEqual(TrayMenu.RepoUrl, TrayMenu.SiteUrl);
+        Assert.DoesNotContain("github", TrayMenu.SiteUrl, StringComparison.OrdinalIgnoreCase);
     }
 
     static void AssertNoForbiddenV1V2Copy(string text)

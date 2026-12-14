@@ -21,22 +21,28 @@ Find your mouse by its PID (Device Manager -> the device -> Details -> Hardware 
 hex digits after `PID_`). Then:
 
 - **Magic Mouse 2024, USB-C, PID `0323`.** **KMDF** is the only driver that gives you scroll and
-  battery percent at the same time, but there is nothing to install yet: the package has never
-  been published, so the tray
-  [cannot install it](../README.md#what-magic-tray-does-about-drivers) and picking the item
-  installs nothing. The cost will be real when it does land: that driver is self-signed, so the
+  battery percent at the same time, but there is nothing to install yet: no signed driver binary
+  has been published. The pinned package does carry the installer, so picking the item
+  [takes one administrator approval](../README.md#what-magic-tray-does-about-drivers), runs that
+  installer, and reports the failure it stops with; nothing is installed. The cost will be real
+  when a signed build does land: that driver is self-signed, so the
   PC has to run in Test Mode with Memory integrity off. Until then you get battery percent with
   no driver at all, and no scroll.
 - **Magic Mouse v1 (AA batteries) `030D`, Magic Mouse v2 (Lightning) `0269`, Apple Wireless
   Mouse (AA) `0310`.** Install **Apple's own mouse driver** (`applewirelessmouse.sys`). Scroll
-  works, battery percent works, and **no Windows security setting has to change** - Apple signed
-  the file and Microsoft countersigned it. You do **not** run Apple's Boot Camp installer; see
-  [the two install routes](#the-two-install-routes-for-the-apple-filter).
+  works on all three, and **no Windows security setting has to change** - Apple signed the file
+  and Microsoft countersigned it. The tray reads battery percent on all three; only the `030D`
+  is **MEASURED** here (97%, Feature `0x47`). `0269` and `0310` are **UNMEASURED**, so the
+  driver advice predicts Unknown for them, not the v1's result. You do **not** run Apple's
+  Boot Camp installer; see [the two install routes](#the-two-install-routes-for-the-apple-filter).
 - **Magic Keyboard / Apple Wireless Keyboard.** There is nothing to scroll and no driver to
   install. Battery percent needs one **registry patch** you run once:
-  [`scripts/kbd-patch-cachedservices.ps1`](../scripts/kbd-patch-cachedservices.ps1).
-- **Magic Trackpad.** Pointer and battery work on Windows' own driver. This project ships **no**
-  trackpad scroll or gesture driver, and there is no radio to pick.
+  [`scripts/kbd-patch-cachedservices.ps1`](../scripts/kbd-patch-cachedservices.ps1). It is
+  idempotent, and the percent only appears after a Bluetooth off/on cycle.
+- **Magic Trackpad.** The pointer works on Windows' own driver, and the tray reads the battery
+  percent off the same stack. No trackpad has been hardware-tested in this project, so that read
+  is **UNMEASURED** here and the driver advice predicts Unknown rather than yes. This project
+  ships **no** trackpad scroll or gesture driver, and there is no radio to pick.
 
 If you only remember one thing: **scroll on a Magic Mouse always comes from a vendor filter
 driver sitting under Windows' HID stack. Battery percent never does - it comes off the mouse
@@ -118,8 +124,12 @@ logical 0..100, `FeatureReportByteLength` 2**, and no `0xFF00` / `0x0014` top le
 
 ```
 MOUSE_BATTERY_OK device=Magic Mouse v1 pct=97% (unified Feature 0x47)
-REPAIR_SNAPSHOT pid=030d bt=2 usb=0 bound=applewirelessmouse svc=running ... batt=97
+REPAIR_SNAPSHOT pid=030d bt=2 usb=0 bound=applewirelessmouse svc=true pkg=true ... batt=97
 ```
+
+The capture predates the tri-state log format, so the service token read `svc=running` on the
+day: `svc=true pkg=true` is what the same healthy machine writes now. Nothing else about the
+reading changed.
 
 Two things follow. First, **no mode flip occurs or is needed** on a v1: a Feature report is
 something the device answers on request, not a collection that appears and disappears with a
@@ -157,15 +167,53 @@ rewriting the pairing record's Bluetooth SDP cache under
 which declares `0x47` as a **Feature** report. Afterwards `FeatureReportByteLength` reads 2 and
 `HidD_GetFeature(0x47)` returns `[0x47, pct]` - **MEASURED live: `[47 0E]`**.
 
-Two operational facts: the script **requires `-Mac`** (there is no default), and **re-pairing the
-keyboard erases the patch**. Details: [README, Keyboard battery](../README.md#keyboard-battery).
+Operational facts:
+
+- The script **requires `-Mac`**, 12 hex digits (there is no default).
+- It is **idempotent**: a record already carrying `09 20 B1 02` in the 96-byte window that
+  follows an `85 47` site is reported as already patched and left untouched, so re-running the
+  unlock is safe and is not an error. Each cache subkey is handled on its own - a record that
+  cannot be unlocked is reported and skipped, and the records after it are still processed.
+- **Exit codes:** `0` every candidate record carries the unlock (inserted by this run or already
+  there) and nothing was blocked; `1` the run stopped before it could report - either `-Mac` was
+  not 12 hex digits, in which case nothing was read or written, or a failure outside the
+  per-record isolation, in which case records before it may already have been rewritten; `2`
+  nothing was blocked and no cached record for that MAC carries Report ID `0x47` (wrong `-Mac`,
+  or the keyboard was never paired on this PC); `3` at least one candidate record was examined
+  and every one of them was blocked, so nothing could be unlocked; `4` partial: at least one
+  record carries the unlock **and** at least one other was blocked, so the cache is partly
+  unlocked and the blocked records are left exactly as they were; `5` no record could be
+  examined at all because every cache subkey present would not open - a registry permissions
+  problem on that PC, not a descriptor the script failed to understand.
+- A blocked record has many causes - a descriptor shape the script does not recognise, a record
+  it could not read, back up or write, a subkey it could not open at all - and the log names the
+  cause for each one. The bytes around the RID are dumped for the records that got far enough to
+  have any: a subkey that would not open yields no dump.
+- A `-DryRun` that reaches `0` or `4` **wrote nothing to the registry** and says so; `4` there
+  means some other candidate record would have been blocked.
+- A run that gets as far as the script appends to a log (`-LogPath`, default
+  `%APPDATA%\MagicMouseTray\kbd-patch-<stamp>.log`, or `%TEMP%\MagicMouseTray\` when `%APPDATA%`
+  is unset); when that file cannot be written, every message naming it says so and gives the
+  reason instead of a path. A command line PowerShell rejects at parameter binding (`-Mac` with
+  no value) never reaches the script, so it leaves no log at all. The log is what to attach when
+  the unlock cannot be applied; the tray quotes its tail when a run exits non-zero, and says the
+  run left no readable log when there is none.
+- Before a record is written, its original bytes are saved in the same directory as the log, as
+  `backup-<subkey>-<value>-<stamp>.bin`; `-DryRun` writes the bytes it would have stored beside
+  them as `patched-<subkey>-<value>-<stamp>.bin` for byte comparison. Nothing outside that
+  directory and the device's own BTHPORT cache values is touched.
+- `hidbth` only re-reads `CachedServices` when the Bluetooth radio cycles, so **the percent
+  appears only after Bluetooth is turned off and on again**.
+- **Re-pairing the keyboard erases the patch.**
+
+Details: [README, Keyboard battery](../README.md#keyboard-battery).
 
 ### Magic Trackpad
 
-Pointer and battery, on Windows' own driver. No vendor scroll filter in this project applies to a
-trackpad, and no gesture driver is shipped. **The trackpad battery path has not been
-hardware-tested in this project** - the tray reads it like any other Apple battery, but no
-measurement is on record here.
+Pointer on Windows' own driver, and the battery percent off the same stack if Windows exposes
+it. No vendor scroll filter in this project applies to a trackpad, and no gesture driver is
+shipped. **The trackpad battery path has not been hardware-tested in this project** - the tray
+reads it like any other Apple battery, but no measurement is on record here.
 
 ---
 
@@ -306,10 +354,11 @@ because "we could not read a date" must not render as "something newer is sittin
 One related consequence, stated as a possibility rather than a certainty: installing Apple's INF
 route on a PC whose `0323` is on KMDF **can** displace KMDF, because a WHQL-signed package outranks
 a test-signed one. If it happens you lose what KMDF gives - the tunable scroll speed and the direct
-battery read - and there is no way back through the tray: it cannot install KMDF (see
-[the short version](#short-version-which-driver-do-i-pick-and-what-do-i-get)), and the KMDF package
-has never been published, so KMDF can only be put back from wherever that PC got it in the first
-place, by hand.
+battery read - and there is no way back through the tray today: the pinned package carries the KMDF
+installer but no signed driver binary (see
+[the short version](#short-version-which-driver-do-i-pick-and-what-do-i-get)), so picking KMDF takes
+one administrator approval, runs that installer and reports the failure it stops with. KMDF can only
+be put back from wherever that PC got a signed build in the first place, by hand.
 
 ---
 

@@ -26,8 +26,8 @@ namespace MagicMouseTray;
 // That is enforced structurally rather than by a number this file could get
 // wrong:
 //   - RepairPlanner.MenuLabel owns the first row and speaks in the bare fault
-//     voice ("Scroll driver is not installed", "2 problems found",
-//     RepairPlanner.cs:453-458, rendered at TrayApp.cs:408-412);
+//     voice ("Scroll driver is not installed", "2 problems found"), and
+//     TrayApp.BuildMenu renders exactly that string on the repair row;
 //   - every string SectionLabel can return is prefixed with "System config: ",
 //     so a config line is never readable as that headline no matter how severe
 //     the fact behind it is. Rank below orders facts only WITHIN this section.
@@ -101,7 +101,8 @@ internal static class ConfigFactView
         if (blocking > 0)
         {
             // Only the two signing-policy facts can reach Blocking today
-            // (SystemConfigChecker.cs:255, 300), so "settings" is accurate; the
+            // (SystemConfigChecker.TestModeFact and MemoryIntegrityFact, both
+            // through SigningSeverity), so "settings" is accurate; the
             // singular branch prints the title and needs no such assumption.
             return blocking == 1
                 ? $"{SectionPrefix}: {Ordered(facts)[0].Title}"
@@ -176,7 +177,8 @@ internal static class ConfigFactView
     internal static string OwnerLine(string factId) => factId switch
     {
         // The signing prerequisites are now ONE user-approved action that then
-        // runs by itself (AGENTS.md:76), so this line promises the shape of
+        // runs by itself (AGENTS.md, "Hard product constraints": the
+        // driver-signing bullet), so this line promises the shape of
         // that action rather than a blanket "changes nothing": the single
         // confirmation that lists every step, the one administrator prompt, the
         // reboot, and the undo. Dropping any of those four turns a confirmed
@@ -377,14 +379,17 @@ internal static class ConfigFactView
     // The honest offer in that state is the way back out, so OK leads to the
     // undo - and only to the undo's OWN confirmation, never straight into a
     // run, so the one-confirmation rule holds on that path too.
-    internal static string SigningFixNothingToDoText(SigningFixPlan plan) => string.Join("\n\n", new[]
+    //
+    // The plan itself carries nothing this text can use: BlockedReason belongs
+    // to Unavailable, and neither BuildPlan nor BuildRevertPlan ever sets one
+    // on a NothingToDo plan, so the words below are the whole of the answer.
+    internal static string SigningFixNothingToDoText() => string.Join("\n\n", new[]
     {
         "This PC is already configured to load the self-signed scroll driver: nothing in the "
         + "driver signing fix is left to do.",
-        plan.BlockedReason ?? "Test Mode is on, Memory integrity is off and Secure Boot is not "
-            + "refusing the test signing flag. If the wheel is still dead, what is left is a "
-            + "reboot that has not happened yet or a fault on the device itself - the top row of "
-            + "this menu reports those.",
+        "Test Mode is on, Memory integrity is off and Secure Boot is not refusing the test "
+        + "signing flag. If the wheel is still dead, what is left is a reboot that has not "
+        + "happened yet or a fault on the device itself - the top row of this menu reports those.",
         "WHAT YOU NEED TO DO\n"
         + "- Nothing, unless you want this PC put back the way it was.\n"
         + "- OK shows the undo (" + SigningFixRevertLabel + "): test signing off, Memory "
@@ -396,12 +401,16 @@ internal static class ConfigFactView
     // The undo asked for on a PC that is not in Test Mode. Nothing to take
     // back, so this states that and claims no change either way - the opposite
     // mistake to a dialog that reports an undo it never ran.
-    internal static string SigningFixNothingToRevertText(SigningFixPlan plan) =>
-        plan.BlockedReason ?? "There is nothing to undo on this PC: test signing is already off "
-            + "and Memory integrity is not being held off by Magic Tray. Nothing was changed.\n\n"
-            + "WHAT YOU NEED TO DO\n"
-            + "- Nothing. This PC is already in the state the undo would put it in.\n\n"
-            + "OK closes this and changes nothing.";
+    //
+    // Like SigningFixNothingToDoText this takes no plan: a NothingToDo plan
+    // never carries a BlockedReason, so there was never a second wording to
+    // choose between.
+    internal static string SigningFixNothingToRevertText() =>
+        "There is nothing to undo on this PC: test signing is already off and Memory integrity "
+        + "is not being held off by Magic Tray. Nothing was changed.\n\n"
+        + "WHAT YOU NEED TO DO\n"
+        + "- Nothing. This PC is already in the state the undo would put it in.\n\n"
+        + "OK closes this and changes nothing.";
 
     // The undo ran. It is the mirror of SigningFixRebootingText and must keep
     // the same two promises in the other direction: the reboot the user
@@ -561,7 +570,17 @@ internal static class ConfigFactView
         if (!string.IsNullOrWhiteSpace(reason))
             blocks.Add("What the elevated step reported:\n" + reason!.Trim());
 
+        // A half-applied sequence is the whole reason this dialog exists:
+        // Memory integrity can already be written off while bcdedit then
+        // refused, and in that state the undo is the only thing that puts the
+        // PC back without the user editing boot configuration by hand. So it
+        // is named before the manual checks, not instead of them, and after
+        // the script's own reason, which stays the first thing she reads.
         blocks.Add("WHAT YOU NEED TO DO\n"
+            + "- To put this PC back: " + SigningFixRevertLabel + " on this menu turns test "
+            + "signing off, turns Memory integrity back on and restarts once, with BitLocker "
+            + "suspended for just that restart. It runs nothing until you accept its own "
+            + "confirmation.\n"
             + "- Check the state yourself: bcdedit /enum {current} in an administrator Command "
             + "Prompt.\n"
             + "- Check Memory integrity in Windows Security -> Device security -> Core "

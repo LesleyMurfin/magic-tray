@@ -12,9 +12,13 @@ namespace MagicMouseTray;
 //      wheel for a few seconds and costs one administrator approval. A user
 //      who only learns that after clicking has been misled, so OfferText says
 //      it in the dialog that asks.
-//   2. A restore is never claimed unless ModeFlip verified it. ModeFlipResult
-//      .RestoredToModeB is that verification, and it is the only thing allowed
-//      to produce "the mouse is back in scroll mode". Anything else says so.
+//   2. A restore is never claimed unless ModeFlip verified it, and the mouse
+//      was seen in scroll mode afterwards. ModeFlipResult.RestoredToModeB is
+//      the first half and ModeFlipResult.Observed the second, and only both
+//      together produce "the mouse is back in scroll mode". A setting that is
+//      provably back on a mouse that was not on the bus to be looked at earns
+//      the honest middle, never the confirmation - and the middle says only
+//      that, never a guess at why the mouse was not there.
 //   3. The dangerous branch leads with the danger. RestoreFailed means the
 //      wheel may be dead right now, so that sentence is the first line and the
 //      one-click fix is its own paragraph, never a clause inside prose.
@@ -45,6 +49,21 @@ internal static class ModeFlipView
     const string ScrollConfirmed =
         "The mouse is back in scroll mode. Magic Tray re-read the setting and checked the mouse "
         + "itself, so that is confirmed rather than assumed.";
+
+    // The end state for a restore whose setting is provably back while the
+    // mouse itself was not on the bus to be looked at. Two opposite mistakes
+    // are available here - frightening a user whose restore landed, and
+    // claiming a confirmation that nothing confirmed - and this makes neither.
+    //
+    // It also names no cause. "Not on the bus" is the whole measurement: a
+    // mouse switched off reaches it, and so does one that is powered on and
+    // connected while Windows is still rebuilding the connection, which the
+    // check's budget routinely ends before. Telling that user the mouse is
+    // switched off is the same invented cause this file exists to refuse.
+    const string ScrollSetBack =
+        "The setting that puts this mouse back is in place again, exactly as it was before. "
+        + "Magic Tray could not look at the mouse itself to double-check: the mouse was not on "
+        + "the Bluetooth connection when it looked.";
 
     // The fix, as its own paragraph, plus the hand route if it fails too. The
     // pair-again route is the measured last resort from docs/ENABLE-DISABLE.md.
@@ -99,6 +118,50 @@ internal static class ModeFlipView
     }
 
     /// <summary>
+    /// The confirmation shown BEFORE "Restore scroll mode" runs, by rule 1,
+    /// worded on what the click is actually going to cost. With a setting
+    /// recorded to put back that is exactly what the flip costs - one
+    /// administrator approval, one setting written, one device restart with
+    /// the pointer gone while Windows rebuilds the connection - and it used
+    /// to charge all three on a single click with nothing on screen.
+    /// </summary>
+    /// <param name="hasRecordedSetting">
+    /// <see cref="ModeFlip.HasRecordedRestore"/>: is there a recorded setting
+    /// this restore can put back? Without one, RestoreModeB reads the mouse
+    /// and reports - it elevates nothing, writes nothing and restarts
+    /// nothing - so naming those three costs anyway would talk a user whose
+    /// wheel may already be dead out of a look that costs them nothing.
+    /// </param>
+    /// <remarks>
+    /// Deliberately not <see cref="OfferText"/>: that one promises a battery
+    /// level this command never takes. Deliberately not
+    /// <see cref="StartupRestoreOffer"/> either - that is shown because
+    /// scrolling may ALREADY be dead, which is a different thing to tell a
+    /// user who is about to stop a mouse that is working right now.
+    ///
+    /// By rule 2 neither branch promises an end state: nothing has run yet,
+    /// so the only honest wording is what the attempt will do and check.
+    /// </remarks>
+    internal static string RestoreOfferText(bool hasRecordedSetting) =>
+        hasRecordedSetting
+        ? "Put this mouse back in scroll mode?\n\n"
+            + RestorePromise + "\n\n"
+            + "What that costs:\n\n"
+            + "- Windows restarts the device to apply the setting, so the pointer and scrolling "
+            + "stop for a few seconds. That is expected and it is not a fault.\n"
+            + "- Nothing is installed or removed, the mouse stays paired, and the driver you "
+            + "chose for it does not change.\n\n"
+            + "OK puts it back. Cancel changes nothing."
+        : "Check this mouse and put it back in scroll mode?\n\n"
+            + "Magic Tray has no setting recorded for this mouse, so there is nothing stored to "
+            + "put back. It will look at the mouse and tell you what it finds: whether scrolling "
+            + "is on, and if it is not, how to get it back by hand.\n\n"
+            + "What that costs: nothing. No administrator approval is asked for, no setting is "
+            + "written and the device is not restarted, so the pointer and scrolling do not "
+            + "stop.\n\n"
+            + "OK takes the look. Cancel changes nothing.";
+
+    /// <summary>
     /// What the user sees once the cycle has finished, one branch per
     /// <see cref="ModeFlipOutcome"/>.
     /// </summary>
@@ -122,7 +185,7 @@ internal static class ModeFlipView
                 return result.Percent >= 0
                     ? $"Battery: {DeviceCapability.BatteryLabel(result.Percent)}\n\n"
                         + RestoreTail(result)
-                    : "Scrolling is back on.\n\n" + RestoreTail(result);
+                    : ScrollHeadline(result) + "\n\n" + RestoreTail(result);
 
             case ModeFlipOutcome.NotPathA:
                 // Nothing was elevated and nothing was written, so there is no
@@ -169,10 +232,66 @@ internal static class ModeFlipView
                         : "");
 
             case ModeFlipOutcome.Cancelled:
+                // What a refused prompt proves is that nothing was written -
+                // not where the mouse is. This branch is also reached from the
+                // standalone restore, where the mouse is in battery mode and
+                // stays there, so "it never left scroll mode" would tell a
+                // user with a dead wheel the opposite of what they can see.
+                // Only a mouse actually observed in scroll mode gets that
+                // reassurance; one observed split gets the fix.
                 return "No reading was taken, and nothing was changed.\n\n"
-                    + "The administrator prompt was not approved, so no setting was written, the "
-                    + "mouse was not restarted, and it never left scroll mode.\n\n"
-                    + "Ask for the reading again whenever you want it.";
+                    + "The administrator prompt was not approved, so no setting was written and "
+                    + "the mouse was not restarted."
+                    + (result.Observed == ModeBObservation.InModeA
+                        ? "\n\nThis mouse is in the mode where it reports its battery level and "
+                            + "its scroll wheel does not work.\n\n" + FixItNow
+                        : "\n\nAsk for the reading again whenever you want it.");
+
+            case ModeFlipOutcome.StrandedInModeA:
+                // The wheel is dead NOW, so the refusal vocabulary would be a
+                // lie, and the one-click restore has no recorded setting to
+                // put back - naming it would send the user to a button that
+                // cannot work. The route that does work is the measured one
+                // from docs/ENABLE-DISABLE.md.
+                return "Scrolling is dead right now.\n\n"
+                    + "This mouse is in the mode where it reports its battery level and its scroll "
+                    + "wheel does not work, and Magic Tray has no record of what this mouse looked "
+                    + "like before, so it cannot put it back for you.\n\n"
+                    + "How to fix it: open Windows Settings -> Bluetooth & devices, remove this "
+                    + "mouse, switch it off and on again, then add it back. Windows rebuilds the "
+                    + "connection from scratch and scrolling comes back with it.";
+
+            case ModeFlipOutcome.CycleInFlight:
+                // Another reading holds this mouse: its setting is already
+                // rewritten and its elevated step is still running, so every
+                // reassurance the cancelled branch gives is false here.
+                return "A battery reading is already under way on this mouse.\n\n"
+                    + "That reading has switched the mouse over and has not finished yet. Starting "
+                    + "a second one now would leave two of them changing the same mouse at the "
+                    + "same time.\n\n"
+                    + "Wait for the one in progress to finish - it takes 10-20 seconds - and it "
+                    + "will report what it found and put the mouse back.";
+
+            case ModeFlipOutcome.DriverChanged:
+                // Three different refusals land here (ModeFlip
+                // .RestorePreflightOutcome) and the text may not assert any one
+                // of them: another driver bound now, a different driver chosen
+                // since, or the recorded driver no longer installed. What is
+                // true of all three is that the recording no longer describes
+                // this mouse - and that it was kept, which is the only reason
+                // the startup offer stops asking.
+                return "No reading was taken, and nothing was changed.\n\n"
+                    + "Magic Tray recorded what to put back for this mouse while it was set up "
+                    + "with one driver, and that recording no longer describes it: a different "
+                    + "driver is in use, or you have chosen a different one since, or the driver "
+                    + "the recording was made under is no longer installed. Putting that recorded "
+                    + "setting back would bind a driver you did not choose, so Magic Tray refused "
+                    + "to write it.\n\n"
+                    + "The recording is kept. If you go back to the driver it was made under, the "
+                    + "one-click restore works again.\n\n"
+                    + "If scrolling is not working on the driver you are using now: open Windows "
+                    + "Settings -> Bluetooth & devices, remove this mouse, switch it off and on "
+                    + "again, then add it back.";
         }
 
         throw new ArgumentOutOfRangeException(
@@ -192,9 +311,37 @@ internal static class ModeFlipView
         + "OK puts it back in one click. " + RestorePromise + "\n\n"
         + "Cancel leaves the mouse as it is. Magic Tray will offer this again next time it starts.";
 
-    // Verified restores get the confirmation sentence; everything else gets the
-    // warning and the fix. This is rule 2 in one place, so no branch above can
-    // promise a restore the cycle did not actually check.
+    // "Scrolling is back on" is a claim about the MOUSE, so it is only made
+    // when the mouse was seen in scroll mode. A setting that went back on a
+    // mouse nobody could look at gets the weaker headline to match its tail.
+    // The observation alone decides it: every outcome that reaches here has
+    // already been demoted to RestoreFailed unless the recorded setting was
+    // confirmed back (ModeFlip.ReadBatteryViaFlipCore), so re-testing that
+    // flag could only weaken a headline the mouse itself has earned.
+    static string ScrollHeadline(ModeFlipResult result) =>
+        result.Observed == ModeBObservation.InModeB
+            ? "Scrolling is back on."
+            : "Scrolling should be back on.";
+
+    // Rule 2 in one place, over both halves of the end state, so no branch
+    // above can promise a restore the cycle did not actually check: the
+    // recorded setting back AND the mouse seen in scroll mode earns the
+    // confirmation; the setting back with no mouse to look at earns the honest
+    // middle; a mouse still seen in battery mode earns the warning, because a
+    // correct setting does not outvote a measurement that contradicts it.
+    //
+    // The two halves are already joined before this is reached: an outcome
+    // whose restore was not confirmed back, or whose mouse was seen still
+    // split, is RestoreFailed by then and takes the branch above, which leads
+    // with ScrollInDoubt. So only the two confirmed shapes are left, and the
+    // throw keeps it that way rather than inventing text for a third.
     static string RestoreTail(ModeFlipResult result) =>
-        result.RestoredToModeB ? ScrollConfirmed : ScrollInDoubt;
+        result.Observed switch
+        {
+            ModeBObservation.InModeB => ScrollConfirmed,
+            ModeBObservation.NotObservable => ScrollSetBack,
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(result), result.Observed,
+                "a mouse seen in battery mode is RestoreFailed, not a restore tail"),
+        };
 }
