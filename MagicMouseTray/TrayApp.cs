@@ -1948,18 +1948,22 @@ internal sealed class TrayApp : IDisposable
                 // The item every restore-failed sentence tells the user to hunt
                 // for (ModeFlip.RestoreWarning, ModeFlipView.RestoreItemLabel),
                 // so it is on this driver whether or not a flip has run yet.
-                var restore = new ToolStripMenuItem(TrayMenu.MenuText(ModeFlipView.RestoreItemLabel));
+                // The words on the item come out of the command factory, like
+                // the flip's one row above: one source for the label the user
+                // hunts for and the dialog it raises.
+                var restore = new ToolStripMenuItem(TrayMenu.MenuText(
+                    TrayMenu.RestoreScrollModeCommand(ModeFlip.HasRecordedRestore()).Label));
                 restore.Click += (_, _) =>
                 {
                     // The same gate the flip above has. What this click costs
                     // depends on whether ModeFlip recorded a setting to put
                     // back, so the offer is worded on that reading and the
-                    // reading is taken HERE, at click time: a flip run after
-                    // this menu was built writes the sentinel the restore
-                    // then has to spend an approval, a registry write and a
-                    // device restart on. It used to pay all three on a single
-                    // click with nothing on screen. Cancel does nothing at
-                    // all - nothing elevated, nothing written, nothing
+                    // reading is taken again HERE, at click time: a flip run
+                    // after this menu was built writes the sentinel the
+                    // restore then has to spend an approval, a registry write
+                    // and a device restart on. It used to pay all three on a
+                    // single click with nothing on screen. Cancel does nothing
+                    // at all - nothing elevated, nothing written, nothing
                     // restarted.
                     var command = TrayMenu.RestoreScrollModeCommand(ModeFlip.HasRecordedRestore());
                     if (!TrayMenu.Consented(command, AskOkCancelInfo))

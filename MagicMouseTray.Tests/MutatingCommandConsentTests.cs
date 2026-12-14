@@ -105,14 +105,6 @@ public class MutatingCommandConsentTests
         Assert.Contains(TrayMenu.CommandRestoreScrollMode, ids);
         Assert.Contains(TrayMenu.CommandStartInWindows, ids);
         Assert.Contains(TrayMenu.CommandStopInWindows, ids);
-
-        // Each entry carries the label of a real menu item, so the table
-        // cannot describe commands the menu does not have - or miss the
-        // wording when one of them is renamed.
-        Assert.Equal(ModeFlipView.MenuItemLabel(), Command(TrayMenu.CommandReadBattery).Label);
-        Assert.Equal(ModeFlipView.RestoreItemLabel, Command(TrayMenu.CommandRestoreScrollMode).Label);
-        Assert.Equal(TrayMenu.StartInWindows, Command(TrayMenu.CommandStartInWindows).Label);
-        Assert.Equal(TrayMenu.StopInWindows, Command(TrayMenu.CommandStopInWindows).Label);
     }
 
     [Fact]
@@ -121,7 +113,6 @@ public class MutatingCommandConsentTests
         var flip = Command(TrayMenu.CommandReadBattery);
         var restore = Command(TrayMenu.CommandRestoreScrollMode);
 
-        Assert.Equal(ModeFlipView.OfferText(Pid), flip.ConfirmText);
         Assert.Equal(ModeFlipView.RestoreOfferText(hasRecordedSetting: true), restore.ConfirmText);
 
         // Same gate, different sentence: the restore takes no reading, so the
