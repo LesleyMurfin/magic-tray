@@ -833,6 +833,16 @@ exit 1
         // error: no key is known to have landed and none is known to be intact.
         if (p.Stage == RepairStage.Writing || p.WriteFailures > 0)
             return RegistryState.Unknown;
+        // Past the write pass with both counters at zero is a report that
+        // cannot be true. The script only reaches stage=written when the scan
+        // planned at least one change, and the write loop increments exactly
+        // one of the two counters per planned key - so both zero here means a
+        // status line was lost (the header seeds written=0, and a failed
+        // Add-Content is non-terminating under the script's 'Continue'). A
+        // lost line is not evidence of a clean registry. A scan that planned
+        // nothing never gets here: it reports nothing-to-do at stage=scanned.
+        if (p.Stage >= RepairStage.Written)
+            return RegistryState.Unknown;
         return RegistryState.Untouched;
     }
 
@@ -1169,6 +1179,26 @@ exit 1
             .Select(r => r.Path)
             .ToList();
 
+    // How long the poll waits before it will read the launched process being
+    // gone as the end of the attempt. ShellExecute hands back the process
+    // before the script has created its sidecar, so a cancelled UAC prompt and
+    // a script still starting up look alike for the first moments.
+    internal static readonly TimeSpan ExitGrace = TimeSpan.FromSeconds(5);
+
+    // The poll loop's end condition, as a pure seam - the loop body itself can
+    // only be exercised against a real elevated process.
+    //
+    // Settling on exit is what keeps TimedOut honest: a process that is gone
+    // was not stopped by this loop, whatever it had written. Only a script
+    // still alive at ElevatedCeiling is killed, and only that is reported as a
+    // run the tray cut off. A script that ends without a terminal result line
+    // (its console window closed, or a terminating throw that
+    // $ErrorActionPreference = 'Continue' does not cover) has still had its
+    // last word, and waiting the full ceiling out for it would stall the user
+    // for two minutes and then blame the tray for the kill.
+    internal static bool PollSettled(bool terminalResult, bool exited, TimeSpan elapsed) =>
+        terminalResult || (exited && elapsed > ExitGrace);
+
     // Shared elevation shape for both repairs: write the script, ShellExecute
     // it with Verb=runas, and poll the status sidecar because ExitCode is
     // unavailable once UseShellExecute is true. Started=false means
@@ -1212,24 +1242,28 @@ exit 1
                     // last good text: it carries the recorded previous values.
                     try { sidecar = ReadSidecar(statusPath); }
                     catch { /* locked mid-append */ }
-                    if (IsTerminalResult(ParseProgress(sidecar)?.Result))
-                    {
-                        settled = true;
-                        break;
-                    }
                 }
-                try
-                {
-                    // Cancelled UAC prompt: the launcher is gone and nothing was written.
-                    if (p.HasExited
-                        && sidecar.Length == 0
-                        && DateTime.UtcNow - started > TimeSpan.FromSeconds(5))
-                    {
-                        settled = true;
-                        break;
-                    }
-                }
+                var exited = false;
+                try { exited = p.HasExited; }
                 catch { /* UseShellExecute */ }
+                if (PollSettled(
+                    IsTerminalResult(ParseProgress(sidecar)?.Result),
+                    exited,
+                    DateTime.UtcNow - started))
+                {
+                    // Gone: one last read, because the read above happened
+                    // before the exit was observed and the script may have
+                    // appended its last lines in between. Whatever it wrote is
+                    // its last word - including nothing at all, which is what
+                    // a cancelled UAC prompt leaves behind.
+                    if (exited)
+                    {
+                        try { sidecar = ReadSidecar(statusPath); }
+                        catch { /* locked mid-append, or never created */ }
+                    }
+                    settled = true;
+                    break;
+                }
                 Thread.Sleep(150);
             }
             if (!p.HasExited)
@@ -1256,10 +1290,11 @@ exit 1
     // this file while the loop above reads it. A default-share read denies
     // that Add-Content for the length of the read, and under the script's
     // $ErrorActionPreference = 'Continue' the failure is non-terminating, so
-    // the status line is lost for good - a dropped "written=N" would pair the
-    // header's seeded zero with stage=written and report a clean registry over
-    // a rewritten LowerFilters. A lost line is unrecoverable; a torn read is
-    // not, because ParseProgress refuses to parse one.
+    // the status line is lost for good - a dropped "written=N" pairs the
+    // header's seeded zero with stage=written. RegistryFor reads that pair as
+    // Unknown rather than as a clean registry, but Unknown is all it can say:
+    // a lost line is unrecoverable, where a torn read is not, because
+    // ParseProgress refuses to parse one.
     static string ReadSidecar(string path)
     {
         using var stream = new FileStream(

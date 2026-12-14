@@ -349,6 +349,62 @@ public class DeviceRepairTests
         Assert.Equal(TimeSpan.FromMinutes(2), DeviceRepair.ElevatedCeiling);
     }
 
+    /// <summary>
+    /// A script that ends on its own has had its last word, whatever it
+    /// managed to write first: the console window was closed, or something
+    /// threw in a way the script's $ErrorActionPreference = 'Continue' does
+    /// not cover. The poll settles on that exit instead of waiting the ceiling
+    /// out, so the user is not stalled for two minutes and then told the tray
+    /// stopped a process that had already gone. Only a script still alive at
+    /// the ceiling is killed, and only that is reported as a run the tray cut
+    /// off.
+    /// </summary>
+    [Fact]
+    public void AnExitedScript_SettlesThePollInsteadOfBeingReportedAsKilled()
+    {
+        var pastGrace = DeviceRepair.ExitGrace + TimeSpan.FromSeconds(1);
+
+        // Gone without a terminal result line: settled, so TimedOut stays false.
+        Assert.True(DeviceRepair.PollSettled(terminalResult: false, exited: true, pastGrace));
+        // A final report settles the poll whether or not the process is gone yet.
+        Assert.True(DeviceRepair.PollSettled(terminalResult: true, exited: false, pastGrace));
+        // Still running with nothing final to read: this is the only shape the
+        // ceiling - and the kill it ends in - exists for.
+        Assert.False(DeviceRepair.PollSettled(terminalResult: false, exited: false, pastGrace));
+        // ShellExecute hands the process back before the script has created
+        // its sidecar, so the first moments are not read as an end state.
+        Assert.False(DeviceRepair.PollSettled(terminalResult: false, exited: true, TimeSpan.Zero));
+    }
+
+    /// <summary>
+    /// stage=written is only reached past the write loop, where every planned
+    /// key increments exactly one of the two counters - so a report that pairs
+    /// it with the header's seeded written=0 and write-failures=0 describes a
+    /// run that cannot have happened, and the explanation is a lost
+    /// Add-Content. The tray may not read that as a clean registry: it would
+    /// tell the user LowerFilters is untouched over a rewritten one AND drop
+    /// the durable undo record, leaving the only copy of the previous values
+    /// in %TEMP%.
+    /// </summary>
+    [Fact]
+    public void AWrittenStageWithNoCounters_IsALostLineAndNotACleanRegistry()
+    {
+        var lost = DeviceRepair.Decide(Ran(Progress("ok", RepairStage.Written, planned: 2)));
+        var lostLater = DeviceRepair.Decide(Ran(Progress("ok", RepairStage.Verified, planned: 2)));
+        // The real untouched case: the scan planned no change at all, so the
+        // script reported nothing-to-do and never entered the write pass.
+        var plannedNothing = DeviceRepair.Decide(Ran(Progress("nothing-to-do", RepairStage.Scanned)));
+
+        Assert.Equal(RegistryState.Unknown, lost.Registry);
+        Assert.Equal(RegistryState.Unknown, lostLater.Registry);
+        Assert.DoesNotContain("was not changed", lost.Detail, StringComparison.Ordinal);
+        // The previous values survive the elevated console only in the record.
+        Assert.True(DeviceRepair.ShouldRecordFilterBackup(lost));
+
+        Assert.Equal(RegistryState.Untouched, plannedNothing.Registry);
+        Assert.False(DeviceRepair.ShouldRecordFilterBackup(plannedNothing));
+    }
+
     // --- a half-edited stack is still restarted ---------------------------
 
     /// <summary>
