@@ -178,7 +178,7 @@ public class UiThreadHandoffTests
         var ui = new FakeUiThread();
 
         await Assert.ThrowsAsync<ArgumentNullException>(
-            () => UiDispatch.RunThenReport((Func<int>)null!, _ => { }, _ => { }, ui.Marshal));
+            () => UiDispatch.RunThenReport<int>(null!, _ => { }, _ => { }, ui.Marshal));
         await Assert.ThrowsAsync<ArgumentNullException>(
             () => UiDispatch.RunThenReport(() => 1, null!, _ => { }, ui.Marshal));
         await Assert.ThrowsAsync<ArgumentNullException>(
@@ -191,10 +191,10 @@ public class UiThreadHandoffTests
         // The awaited shape is the same seam and refuses the same way - the
         // three 0323 radios are the callers that reach it.
         await Assert.ThrowsAsync<ArgumentNullException>(
-            () => UiDispatch.RunThenReport((Func<Task<int>>)null!, _ => { }, _ => { }, ui.Marshal));
+            () => UiDispatch.AwaitThenReport((Func<Task<int>>)null!, _ => { }, _ => { }, ui.Marshal));
         await Assert.ThrowsAsync<ArgumentNullException>(
-            () => UiDispatch.RunThenReport(
-                (Func<Task<int>>)(() => Task.FromResult(1)), _ => { }, _ => { }, null!));
+            () => UiDispatch.AwaitThenReport(
+                () => Task.FromResult(1), _ => { }, _ => { }, null!));
 
         Assert.Equal(0, ui.Hops);
     }

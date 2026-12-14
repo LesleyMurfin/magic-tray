@@ -125,15 +125,21 @@ internal static class UiDispatch
         ArgumentNullException.ThrowIfNull(work);
         // Task.Run below is what gets work() off the pump; wrapping its
         // already-computed value is all FromResult does here.
-        return RunThenReport(() => Task.FromResult(work()), report, failed, marshal);
+        return AwaitThenReport(() => Task.FromResult(work()), report, failed, marshal);
     }
 
     /// <summary>
     /// The same hop for work that is already asynchronous - the 0323 driver
-    /// offers pull a package before they elevate - so one shape of this seam
-    /// serves both and neither grows its own gate, log line or release site.
+    /// offers pull a package before they elevate - so one body serves both and
+    /// neither grows its own gate, log line or release site.
     /// </summary>
-    internal static async Task RunThenReport<T>(
+    /// <remarks>
+    /// A name of its own rather than an overload: a lambda that returns a Task
+    /// matches <c>Func&lt;T&gt;</c> with T = Task&lt;T&gt; just as well, and
+    /// the two would be ambiguous at every call site whose report is an
+    /// implicitly typed lambda.
+    /// </remarks>
+    internal static async Task AwaitThenReport<T>(
         Func<Task<T>> work,
         Action<T> report,
         Action<Exception> failed,

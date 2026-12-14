@@ -907,10 +907,8 @@ foreach ($id in $restart) {
             return InstallOutcome.Unavailable;
         }
 
-        var prompt = System.Windows.Forms.MessageBox.Show(
+        var prompt = AskOkCancel(
             KeyboardSdpRestorePrompt(mac),
-            "Magic Tray",
-            System.Windows.Forms.MessageBoxButtons.OKCancel,
             System.Windows.Forms.MessageBoxIcon.Warning);
         if (prompt != System.Windows.Forms.DialogResult.OK)
         {

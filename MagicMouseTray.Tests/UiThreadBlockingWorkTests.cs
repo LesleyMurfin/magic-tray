@@ -94,6 +94,7 @@ public class UiThreadBlockingWorkTests
         // elevated script with RunElevated's ordinary ceiling.
         Assert.Equal(TimeSpan.FromMinutes(5), DriverInstaller.ScriptRunCeiling);
         Assert.Equal(DriverInstaller.ScriptRunCeiling, Entry(TrayMenu.CommandFixBatteryReads).Ceiling);
+        Assert.Equal(DriverInstaller.ScriptRunCeiling, Entry(TrayMenu.CommandUndoBatteryFix).Ceiling);
         Assert.Equal(DriverInstaller.ScriptRunCeiling, Entry(TrayMenu.CommandV1V2StockRestore).Ceiling);
 
         // The three 0323 radios pull the driver package first and then wait on
@@ -154,6 +155,7 @@ public class UiThreadBlockingWorkTests
         Assert.Contains(TrayMenu.CommandStartInWindows, ids);
         Assert.Contains(TrayMenu.CommandStopInWindows, ids);
         Assert.Contains(TrayMenu.CommandFixBatteryReads, ids);
+        Assert.Contains(TrayMenu.CommandUndoBatteryFix, ids);
         Assert.Contains(TrayMenu.CommandV1V2StockRestore, ids);
         Assert.Contains(TrayMenu.CommandV1V2BootCampPage, ids);
         Assert.Contains(TrayMenu.CommandTrackpadV1BootCampPage, ids);
@@ -167,8 +169,8 @@ public class UiThreadBlockingWorkTests
     [Fact]
     public void BlockingCommands_HaveARowForEveryCommandIdTrayMenuDeclares()
     {
-        // The list above is thirteen names typed twice, so a fourteenth
-        // command added without a row fails nothing there. This reads the
+        // The list above is names typed twice, so one more command added
+        // without a row fails nothing there. This reads the
         // ids off TrayMenu itself: a new Command* constant with no entry is
         // a click that throws InvalidOperationException out of its handler,
         // where App's DispatcherUnhandledException marks it handled and the

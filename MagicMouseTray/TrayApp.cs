@@ -713,6 +713,7 @@ internal static class TrayMenu
     // here for the same reason the four above are: a command has to be
     // nameable without depending on its wording.
     internal const string CommandFixBatteryReads = "fix-battery-reads";
+    internal const string CommandUndoBatteryFix = "undo-battery-fix";
     internal const string CommandV1V2StockRestore = "v1v2-stock-restore";
     internal const string CommandV1V2BootCampPage = "v1v2-boot-camp-page";
     internal const string CommandTrackpadV1BootCampPage = "trackpad-v1-boot-camp-page";
@@ -761,8 +762,10 @@ internal static class TrayMenu
         new(CommandStopInWindows, DeviceEnable.ElevatedWaitCeiling),
 
         // One elevated script each, waited for with RunElevated's ordinary
-        // ceiling.
+        // ceiling. The keyboard pair runs the same script - once with the
+        // patch arguments and once with -Restore - so they wait the same.
         new(CommandFixBatteryReads, DriverInstaller.ScriptRunCeiling),
+        new(CommandUndoBatteryFix, DriverInstaller.ScriptRunCeiling),
         new(CommandV1V2StockRestore, DriverInstaller.ScriptRunCeiling),
 
         // The documented Boot Camp pages: a browser launch, and nothing to
@@ -2050,7 +2053,8 @@ internal sealed class TrayApp : IDisposable
         if (TrayMenu.ShowUndoKeyboardFix(kind, pct))
         {
             var undo = new ToolStripMenuItem(TrayMenu.MenuText("Undo battery fix"));
-            undo.Click += (_, _) => RunDriverAction(DriverInstaller.OfferKeyboardSdpRestore);
+            undo.Click += (_, _) => RunDriverAction(
+                TrayMenu.CommandUndoBatteryFix, DriverInstaller.OfferKeyboardSdpRestore);
             item.DropDownItems.Add(undo);
         }
 
@@ -2588,7 +2592,11 @@ internal sealed class TrayApp : IDisposable
     // radios pull a driver package before they elevate, so their offers are
     // async all the way down. No separate gate, log tag or release site:
     // there is one of each, below.
-    void StartTrayCommand<T>(
+    //
+    // No inline branch, because there is no entry that would take one: a zero
+    // ceiling is a browser launch, and the awaited clicks all name a download
+    // plus an installer. One that did would simply pay a context switch.
+    void StartAwaitedTrayCommand<T>(
         string commandId, Func<Task<T>> work, Action<T> report, Action<Exception> failed) =>
         StartOffUiThread(TrayMenu.BlockingCommand(commandId), work, report, failed);
 
@@ -2611,7 +2619,7 @@ internal sealed class TrayApp : IDisposable
         Logger.Log($"TRAY_COMMAND id={command.Id} off_ui=true ceiling={command.Ceiling}");
         _ = ReleaseWhenReported(
             command.Id,
-            UiDispatch.RunThenReport(work, report, failed, UiDispatch.ToUiThread));
+            UiDispatch.AwaitThenReport(work, report, failed, UiDispatch.ToUiThread));
     }
 
     // The gate is held until the REPORT has been made, not until the work
@@ -2656,7 +2664,7 @@ internal sealed class TrayApp : IDisposable
     // Func<InstallOutcome>, and that is the whole difference. Same gate, same
     // log tag, same release site, same report.
     void RunDriverAction(string commandId, Func<Task<InstallOutcome>> offer) =>
-        StartTrayCommand(commandId, offer, ReportDriverAction, DriverActionFailed);
+        StartAwaitedTrayCommand(commandId, offer, ReportDriverAction, DriverActionFailed);
 
     // On the UI thread, through the hop: one line for what the offer answered
     // and then the shared tail.
@@ -3019,8 +3027,8 @@ internal sealed class TrayApp : IDisposable
         // refresh cadence is unchanged - but the reading itself runs on the
         // thread pool and publishes back. A read that fails leaves the
         // previous configuration facts standing rather than answering "all
-        // checks passed" from no evidence, the same rule the early return
-        // above follows for a failed snapshot read.
+        // checks passed" from no evidence, the same rule ReadFindings follows
+        // when the snapshot read throws.
         BeginConfigFactsRead();
 
         try
@@ -3693,8 +3701,8 @@ internal sealed class TrayApp : IDisposable
 
     // Measurement runs off the dispatcher - two ten-second windows plus dialogs
     // would otherwise freeze the tray - and every dialog is marshalled back,
-    // with the same dispatcher-is-gone early-out the repair apply path uses
-    // (StartRepairApply, :3340-3345). A probe that resolves after the UI has
+    // with the same dispatcher-is-gone early-out the repair apply path takes
+    // through UiDispatch.ToUiThread. A probe that resolves after the UI has
     // gone logs and drops.
     // Exactly one probe at a time, because the tray stays clickable throughout:
     // see ScrollProbeGate.
