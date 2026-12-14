@@ -1723,7 +1723,7 @@ exit 1
     // col01 is in play: DeviceRegistry.TryClassify's V3 arm returns null for
     // any 0323 path that is not the battery collection
     // (Is0323BatteryCollectionPath), so col01 never becomes a device there at
-    // all, and AdaptivePoller.BestReading ranks a device's group when one does
+    // all, and AdaptivePoller.ReadDevice ranks a device's group when one does
     // survive. A one-shot read has neither gate nor group, and nothing would
     // stop it taking the -1 from col01 - so col02 has to be targeted by name.
     internal static int ReadCol02BatteryPercent()
@@ -1742,8 +1742,8 @@ exit 1
     // The Bluetooth v3 col02 out of an arbitrary HID path enumeration, or null.
     //
     // IsV3Path answers vid/pid only and is documented as "BT or USB" - its
-    // second arm exists to match the USB spelling, and eight other call sites
-    // want that meaning - so it cannot decide transport here. The flip creates
+    // second arm exists to match the USB spelling, which V3RecycleManager's two
+    // mode probes want - so it cannot decide transport here. The flip creates
     // a BLUETOOTH col02; if the mouse spent the cycle on the USB-C cable a live
     // USB col02 sits in the same enumeration, also passes IsV3Path and also
     // carries "col02". A plain first-match then takes whichever one Windows
@@ -1758,6 +1758,17 @@ exit 1
     // hands these paths back in whatever case the enumerator used, and the
     // caller's own string is returned unchanged so the log and the device open
     // use exactly what was enumerated.
+    //
+    // Recorded narrowing, inherited from IsV3Path and not widened here:
+    // IsV3Path's Bluetooth arm matches only the "0001004c" vendor form, while
+    // Windows also spells a Bluetooth HID key with the "000205ac" vendor id -
+    // StockDriverReader records a live ..._VID&000205ac_PID&0239&Col03 key on
+    // the reference machine. A 0323 enumerated that way passes both gates
+    // below and still fails IsV3Path, so this returns null and
+    // ReadCol02BatteryPercent logs col02=none and answers -1: an unknown
+    // reading, never a wrong one. Widening IsV3Path would also move
+    // V3RecycleManager's two mode probes, which is a separate decision with no
+    // hardware behind it here.
     internal static string? SelectBluetoothCol02(IEnumerable<string> paths) =>
         paths.FirstOrDefault(p =>
             V3RecycleManager.IsV3Path(p)

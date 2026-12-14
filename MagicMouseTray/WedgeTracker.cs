@@ -13,6 +13,14 @@ namespace MagicMouseTray;
 // single tick. Either way, without this memory the tray leaks one worker per wedged interface
 // per tick for the life of the process.
 //
+// What is left, stated plainly: this halves the leak, it does not end it. RecordTimeout resets
+// the strike count when a backoff elapses, so a permanently wedged path is read on three cycles
+// out of every six, forever - the steady state
+// AdaptivePollerTests.WedgeTracker_PermanentlyWedgedPath_ReadsThreeTimesEverySixCycles pins. At
+// the 5-30 minute poll floors DrainRateTracker returns for a device with no reading, that is one
+// more parked worker every 10-60 minutes for the life of the process, with no ceiling. Ending it
+// needs a cancellable read, which the synchronous HID IOCTL does not offer.
+//
 // Keyed by DevicePath, because that is what a wedge belongs to: DeviceName covers a whole group,
 // and the other collections of the same mouse are exactly what the rotation is trying to reach.
 //
