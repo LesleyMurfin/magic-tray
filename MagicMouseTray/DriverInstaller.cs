@@ -373,21 +373,8 @@ foreach ($id in $restart) {
             return InstallOutcome.Cancelled;
         }
 
-        try
-        {
-            var pull = await DownloadV3PinnedPackageAsync(ct);
-            if (pull.Refusal is { } refusal)
-            {
-                Logger.Log($"DRIVER_KMDF_ABORTED integrity status={pull.Status}");
-                ShowBlocked(refusal.Message);
-                return refusal.Outcome;
-            }
-        }
-        catch (Exception ex)
-        {
-            ShowBlocked($"Could not pull {DriverPackageCatalog.V3RepoUrl}. {ex.Message}");
-            return InstallOutcome.Failed;
-        }
+        if (await TryPullPinnedPackageAsync(ct) is { } refused)
+            return refused;
 
         // Only reached when this pull verified: extraction wrote the bytes
         // that matched the pin and nothing else. True as of extraction - the
@@ -462,21 +449,8 @@ foreach ($id in $restart) {
             return InstallOutcome.Cancelled;
         }
 
-        try
-        {
-            var pull = await DownloadV3PinnedPackageAsync(ct);
-            if (pull.Refusal is { } refusal)
-            {
-                Logger.Log($"DRIVER_PATHA_ABORTED integrity status={pull.Status}");
-                ShowBlocked(refusal.Message);
-                return refusal.Outcome;
-            }
-        }
-        catch (Exception ex)
-        {
-            ShowBlocked($"Could not pull {DriverPackageCatalog.V3RepoUrl}. {ex.Message}");
-            return InstallOutcome.Failed;
-        }
+        if (await TryPullPinnedPackageAsync(ct) is { } refused)
+            return refused;
 
         // Only reached when this pull verified: extraction wrote the bytes
         // that matched the pin and nothing else. True as of extraction - the
@@ -562,21 +536,8 @@ foreach ($id in $restart) {
             return InstallOutcome.Cancelled;
         }
 
-        try
-        {
-            var pull = await DownloadV3PinnedPackageAsync(ct);
-            if (pull.Refusal is { } refusal)
-            {
-                Logger.Log($"DRIVER_STOCK_ABORTED integrity status={pull.Status}");
-                ShowBlocked(refusal.Message);
-                return refusal.Outcome;
-            }
-        }
-        catch (Exception ex)
-        {
-            ShowBlocked($"Could not pull {DriverPackageCatalog.V3RepoUrl}. {ex.Message}");
-            return InstallOutcome.Failed;
-        }
+        if (await TryPullPinnedPackageAsync(ct) is { } refused)
+            return refused;
 
         // Only reached when this pull verified: extraction wrote the bytes
         // that matched the pin and nothing else. True as of extraction - the
@@ -794,12 +755,36 @@ foreach ($id in $restart) {
         }
     }
 
+    // The one pull-and-refuse path shared by all three V3 menu items: a
+    // refused package or a failed download is reported to the user here and
+    // turned into the outcome the caller returns. Null means the cache holds
+    // the verified package and the caller may go on to elevate.
+    private static async Task<InstallOutcome?> TryPullPinnedPackageAsync(CancellationToken ct)
+    {
+        DriverPackageRefusal? refusal;
+        try
+        {
+            refusal = await DownloadV3PinnedPackageAsync(ct);
+        }
+        catch (Exception ex)
+        {
+            ShowBlocked($"Could not pull {DriverPackageCatalog.V3RepoUrl}. {ex.Message}");
+            return InstallOutcome.Failed;
+        }
+
+        if (refusal is null)
+            return null;
+
+        ShowBlocked(refusal.Message);
+        return refusal.Outcome;
+    }
+
     // The pinned zip is downloaded to a temporary file OUTSIDE the driver
     // cache, hashed there, and only then extracted: a package that does not
     // match DriverPackageCatalog.V3ZipSha256 never reaches the cache the
     // elevated step reads from, and is never unpacked or executed. A null
-    // Refusal is the only thing that lets a caller read V3PackageDir.
-    internal static async Task<(DriverPackageRefusal? Refusal, PackageIntegrity Status)>
+    // return is the only thing that lets a caller read V3PackageDir.
+    internal static async Task<DriverPackageRefusal?>
         DownloadV3PinnedPackageAsync(CancellationToken ct)
     {
         var url = DriverPackageCatalog.V3ZipUrl;
@@ -821,14 +806,14 @@ foreach ($id in $restart) {
                 Logger.Log(
                     $"DRIVER_PULL_REFUSED status={integrity.Status} " +
                     $"expected={integrity.ExpectedDigest} actual={integrity.ActualDigest}");
-                return (refusal, integrity.Status);
+                return refusal;
             }
 
             PurgeStalePackageDirs(CacheRoot, V3PackageDir);
             Logger.Log(
                 $"DRIVER_PULL_VERIFIED commit={DriverPackageCatalog.V3RepoCommit} " +
                 $"sha256={integrity.ActualDigest}");
-            return (null, integrity.Status);
+            return null;
         }
         finally
         {
