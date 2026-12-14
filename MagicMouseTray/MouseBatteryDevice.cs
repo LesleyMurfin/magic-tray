@@ -174,6 +174,50 @@ internal sealed class MouseBatteryDevice : IBatteryDevice
     // Every interface this instance may read, in discovery order, primary first.
     internal IReadOnlyList<string> CandidatePaths => _candidates;
 
+    // Wall-clock budget for ONE candidate read.
+    //
+    // The read ends in HidD_GetInputReport / HidD_GetFeature, which is synchronous and cannot be
+    // cancelled, so "bounded" here means the WALK is bounded: the read runs on a pooled worker,
+    // the walk waits this long, and an overrun is abandoned with the worker left parked
+    // (InFlightBatteryReads). 1.5 s is chosen against what an honest read costs rather than
+    // against a round number: the slowest one this file performs is a v1/v2 node where both
+    // channels are tried - TryInput90's three IOCTLs with two 50 ms sleeps between them, then
+    // one HidD_GetFeature - so ~100 ms of deliberate sleep plus four IOCTLs, and the live reads
+    // recorded in this file's header returned in milliseconds. 1.5 s therefore cannot cut off a
+    // mouse that is merely slow to wake, and it is small enough that two of them fit inside the
+    // walk budget below, which is what keeps the rotation's bound true.
+    internal static readonly TimeSpan CandidateReadBudget = TimeSpan.FromSeconds(1.5);
+
+    // Wall-clock budget for the WHOLE read - the learned-channel call and the candidate walk
+    // together - checked BEFORE each candidate is launched and never after. Checking after would
+    // be strictly worse: the check that matters is the one that stops the NEXT read, and a
+    // candidate launched just under the deadline can still overrun by CandidateReadBudget, so
+    // the honest bound is this budget plus at most one per-read overrun.
+    //
+    //   worst case = WalkBudget + CandidateReadBudget = 3 s + 1.5 s = 4.5 s
+    //
+    // which is deliberately under AdaptivePoller.DeviceReadTimeout (5 s): the poller's own guard
+    // abandons the whole device read and publishes -1, so a walk that outran it would throw away
+    // the sentinel it had already measured and park a second worker. MouseBatteryDeviceTests
+    // .ReadBudgets_FitInsideThePollersOwnGuard pins that relationship rather than leaving it to
+    // whoever edits one of the three numbers next.
+    //
+    // Two per-read budgets for a whole walk means a single slow interface can spend the lot and
+    // the rest of the group waits for the next tick - which rotation makes safe, because the next
+    // tick starts the non-preferred part of the walk one position further on.
+    internal static readonly TimeSpan WalkBudget = TimeSpan.FromSeconds(3);
+
+    // Whether this read measured NOTHING: every candidate was abandoned at its budget, already
+    // parked inside HID, or skipped for being wedged, so the -1 it returned is the absence of a
+    // measurement and not a fact about the mouse. AdaptivePoller reads it to keep an unmeasured
+    // tick out of its three-strike collapse to -3, which renders as "Battery unavailable (Windows
+    // sends no report)" - a claim about Windows that an abandoned read is no evidence for.
+    //
+    // An instance property, like LastProbe, and sound for the same reason: DeviceRegistry.Discover
+    // builds these objects fresh per poll and the poller reads this immediately after the read it
+    // belongs to, so it can never carry an earlier cycle's outcome.
+    internal bool LastReadMeasuredNothing { get; private set; }
+
     internal MouseBatteryDevice(string path, string displayName, DeviceKind kind)
         : this(new[] { path }, displayName, kind) { }
 
@@ -185,13 +229,34 @@ internal sealed class MouseBatteryDevice : IBatteryDevice
         Pid = DeviceRegistry.ExtractPid(candidatePaths[0]);
     }
 
-    public int GetBatteryPercent()
+    public int GetBatteryPercent() => GetBatteryPercent(CandidateReadBudget, WalkBudget);
+
+    // The read, with its two budgets as parameters rather than as reads of the fields above.
+    //
+    // Production has exactly one caller and it passes those fields. The parameters exist so the
+    // tests can drive a wedge backoff over ten polls, a budget cut and a rotation in
+    // milliseconds instead of minutes: at the shipped 1.5 s / 3 s a single one of those cases
+    // would hold the `Build and test` check for most of a minute, and a suite that waits out
+    // real budgets is a suite that goes flaky the first time CI is busy. Passed down rather than
+    // set in a mutable static for the same reason ReadCandidateHook is [ThreadStatic]: nothing
+    // one test sets can reach another.
+    internal int GetBatteryPercent(TimeSpan perRead, TimeSpan walkBudget)
     {
+        // The whole read's wall clock, started here so the learned-channel call and the walk
+        // share ONE budget: they are both candidate reads, and a learned read that overruns must
+        // not buy the walk behind it a fresh 3 s.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        LastReadMeasuredNothing = false;
+        // Advances this PID's backoff clock and drops the state of paths it no longer has. Once
+        // per read, before anything consults ShouldSkip.
+        WedgeTracker.BeginPoll(Pid, _candidates);
+
         // A remembered answer is read with exactly ONE battery call: the collection that
         // answered last time, over the channel that answered last time, and no probe walk.
         // This is the maintainer's "once it figures out which way is right, forget about
         // trying the other way".
         var learned = LearnedAnswer;
+        bool measuredAnything = false;
         if (learned is { } answer)
         {
             int idx = IndexOfCollection(answer.Collection);
@@ -202,68 +267,177 @@ internal sealed class MouseBatteryDevice : IBatteryDevice
                 // bound), so this is a relearn, not an error.
                 BatteryChannelMemory.Forget(Pid, answer, "collection_absent");
             }
+            else if (WedgeTracker.ShouldSkip(_candidates[idx]))
+            {
+                // The remembered interface stopped answering and is inside its backoff. Falling
+                // through to the walk is the point: the other collections of this mouse are the
+                // only thing that can still measure something this tick, and the walk skips this
+                // path too, so the skip costs no budget.
+                LogWedgeSkip(_candidates[idx]);
+            }
             else
             {
-                int pct = ReadCandidate(_candidates[idx], answer);
+                var read = ReadBounded(_candidates[idx], answer, perRead);
+                RecordWedgeOutcome(_candidates[idx], read);
+                int pct = read.Pct;
                 if (pct >= MinValidPercent)
                 {
                     _preferred = idx;
                     BatteryChannelMemory.ClearFailedReads(Pid);
+                    BatteryWalkMemory.Settle(Pid);
                     return pct;
                 }
-                // Three consecutive failures before the answer is dropped: one failed read is a
-                // Bluetooth mouse that has gone idle, not a driver change, and forgetting on it
-                // makes an idle mouse thrash learn - forget - relearn every poll. The count is a
-                // near-neighbour of AdaptivePoller's own three-failure collapse to -3 and not the
-                // same test - that one keys on DeviceName and only counts -1, so a -2 resets it
-                // (AdaptivePoller.cs:156-165) - so do not reason about one from the other.
-                //
-                // The price, paid by exactly the case this is for: strikes one and two return the
-                // sentinel WITHOUT running the probe walk, where the pre-change code re-probed on
-                // the very first failure. So a genuine Boot Camp to Stock switch renders "No
-                // reading" (-1) or "Battery unavailable (Windows sends no report)" (-2) for two
-                // whole poll cycles before the third read probes and relearns - and this path is
-                // never the v3's, so those cycles are DrainRateTracker.FloorNonV3 (30 minutes)
-                // apart at the fastest and CeilingNormal (24h) apart on a healthy battery.
-                // AdaptivePoller's -3 collapse ("Disconnected") does not pile on, because the
-                // third cycle succeeds. Still judged cheaper than an idle mouse rewriting
-                // config.ini every poll: a stale sentinel is recoverable, a thrashing relearn is
-                // not.
-                if (!BatteryChannelMemory.CountFailedRead(Pid))
-                    return pct;
-                // Third strike: forget and fall through to the full probe walk on THIS read, so
-                // one poll both notices the change and finds the new channel. The next success
-                // writes the new answer.
-                BatteryChannelMemory.Forget(Pid, answer,
-                    pct == -2 ? "answered_unusable" : "read_failed");
+                // An abandoned read, or no read at all because an earlier one is still parked,
+                // skips everything below: the device said nothing, so there is no failed read to
+                // count. Spending a three-strike token there would forget a channel that may
+                // still work on the evidence of a read that never happened. The walk below is
+                // then the only thing that can still measure something, and it shares this
+                // read's clock.
+                if (read.Measured)
+                {
+                    measuredAnything = true;
+                    // Three consecutive failures before the answer is dropped: one failed read is a
+                    // Bluetooth mouse that has gone idle, not a driver change, and forgetting on it
+                    // makes an idle mouse thrash learn - forget - relearn every poll. The count is a
+                    // near-neighbour of AdaptivePoller's own three-failure collapse to -3 and not the
+                    // same test - that one keys on DeviceName and only counts -1, so a -2 resets it
+                    // (AdaptivePoller.CollapseFailures) - so do not reason about one from the other.
+                    //
+                    // The price, paid by exactly the case this is for: strikes one and two return the
+                    // sentinel WITHOUT running the probe walk, where the pre-change code re-probed on
+                    // the very first failure. So a genuine Boot Camp to Stock switch renders "No
+                    // reading" (-1) or "Battery unavailable (Windows sends no report)" (-2) for two
+                    // whole poll cycles before the third read probes and relearns - and this path is
+                    // never the v3's, so those cycles are DrainRateTracker.FloorNonV3 (30 minutes)
+                    // apart at the fastest and CeilingNormal (24h) apart on a healthy battery.
+                    // AdaptivePoller's -3 collapse ("Disconnected") does not pile on, because the
+                    // third cycle succeeds. Still judged cheaper than an idle mouse rewriting
+                    // config.ini every poll: a stale sentinel is recoverable, a thrashing relearn is
+                    // not.
+                    if (!BatteryChannelMemory.CountFailedRead(Pid))
+                        return pct;
+                    // Third strike: forget and fall through to the full probe walk on THIS read, so
+                    // one poll both notices the change and finds the new channel. The next success
+                    // writes the new answer.
+                    BatteryChannelMemory.Forget(Pid, answer,
+                        pct == -2 ? "answered_unusable" : "read_failed");
+                }
             }
         }
 
         // Read the interface that answered last time first, then the other candidates in
-        // discovery order. The first one that yields a real percent becomes the preferred
-        // interface for every later poll.
+        // discovery order, ROTATED (see BatteryWalkMemory). The first one that yields a real
+        // percent becomes the preferred interface for every later poll.
         int preferred = _preferred;
+        int tail = _candidates.Count - 1;
+        int offset = BatteryWalkMemory.Offset(Pid, tail);
         int best = -1;
+        // The candidates this walk never examined, named in the cut line. Null until there is
+        // something to name, so the one-candidate common case allocates nothing.
+        List<string>? unexamined = null;
         for (int n = 0; n < _candidates.Count; n++)
         {
-            // n == 0 is the preferred candidate; after that walk 0..Count-1 skipping it.
-            int idx = n == 0 ? preferred : (n - 1 >= preferred ? n : n - 1);
-            int pct = ReadCandidate(_candidates[idx]);
-            if (pct >= MinValidPercent)
+            int idx = CandidateAt(n, _candidates.Count, preferred, offset);
+            string path = _candidates[idx];
+
+            // Checked before the launch, and before the budget, so a wedged path costs this walk
+            // nothing at all and the interface behind it is reached in the SAME tick.
+            if (WedgeTracker.ShouldSkip(path))
+            {
+                LogWedgeSkip(path);
+                (unexamined ??= new List<string>()).Add(path);
+                continue;
+            }
+
+            // BEFORE the launch, never after. Everything from here on is unexamined: it is the
+            // budget that left it unread, not the device, and the rotation below is what gets a
+            // later poll to it.
+            if (clock.Elapsed >= walkBudget)
+            {
+                for (int rest = n; rest < _candidates.Count; rest++)
+                    (unexamined ??= new List<string>()).Add(_candidates[CandidateAt(rest, _candidates.Count, preferred, offset)]);
+                Logger.Log($"MOUSE_WALK_CUT device={DeviceName} pid={Pid} budget={walkBudget} spent={clock.Elapsed} examined={n} unexamined={string.Join('|', unexamined!)} best={best} (returning the best sentinel actually measured)");
+                break;
+            }
+
+            var read = ReadBounded(path, null, perRead);
+            RecordWedgeOutcome(path, read);
+            if (!read.Measured)
+            {
+                // Abandoned, parked or faulted. Nothing came back, so this candidate was not
+                // examined either - and it must not contribute a sentinel.
+                (unexamined ??= new List<string>()).Add(path);
+                continue;
+            }
+
+            measuredAnything = true;
+            if (read.Pct >= MinValidPercent)
             {
                 if (idx != preferred)
-                    Logger.Log($"MOUSE_CANDIDATE_SWITCH device={DeviceName} path={_candidates[idx]} (battery answers on this collection)");
+                    Logger.Log($"MOUSE_CANDIDATE_SWITCH device={DeviceName} path={path} (battery answers on this collection)");
                 _preferred = idx;
-                return pct;
+                BatteryWalkMemory.Settle(Pid);
+                return read.Pct;
             }
             // No new sentinel may be invented here: AdaptivePoller.ReadingRank, the alert
             // policy and DeviceCapability all key on -1 / -2 / -3. Of the two a read can
             // produce, -2 ("answered but sent no usable battery report") is the more
             // informative, so it is the one that survives the walk.
-            if (SentinelRank(pct) > SentinelRank(best)) best = pct;
+            if (SentinelRank(read.Pct) > SentinelRank(best)) best = read.Pct;
         }
+
+        // Nothing was read this tick: every candidate was abandoned, parked or skipped. The -1
+        // below is the absence of a measurement, and LastReadMeasuredNothing is how the poller
+        // is told not to turn a run of them into "Windows sends no report".
+        LastReadMeasuredNothing = !measuredAnything;
+
+        // Rotate only when something was left unexamined AND no percent was found: those
+        // candidates are reachable by nothing else, and a walk that examined everything would
+        // gain nothing from a different order while a settled -2 would lose its stability.
+        if (unexamined is not null) BatteryWalkMemory.Advance(Pid, tail);
         return best;
     }
+
+    // The index of the n-th candidate this walk visits: the preferred candidate first, then the
+    // others in discovery order, rotated by offset.
+    //
+    // The preferred candidate keeps the first slot unconditionally - it is the one that answered
+    // last time, and the common case has to stay one read. Everything else rotates, because the
+    // walk otherwise always cuts at the same place and the tail is never read again.
+    internal static int CandidateAt(int n, int count, int preferred, int offset)
+    {
+        if (n == 0 || count < 2) return preferred;
+        int tail = count - 1;
+        int k = (n - 1 + offset) % tail;      // rotated position within the non-preferred part
+        return k < preferred ? k : k + 1;     // back to an index in discovery order
+    }
+
+    // One bounded candidate read.
+    //
+    // The hook is captured HERE, on the calling thread, and handed over as a closure: it is
+    // [ThreadStatic] (see its own note) and the read below runs on a pool worker, where the field
+    // is null. Capturing keeps the per-thread isolation the field exists for while letting a
+    // test's canned read survive the hop - which is what makes the budget, the rotation and the
+    // backoff testable without hardware.
+    CandidateRead ReadBounded(string path, BatteryChannelAnswer? learned, TimeSpan budget)
+    {
+        var hook = ReadCandidateHook;
+        Func<int> body = hook is null
+            ? () => ReadCandidate(path, learned)
+            : () => hook(path, learned);
+        return InFlightBatteryReads.Read(DeviceName, path, body, budget);
+    }
+
+    // An abandoned read arms the backoff; an answer clears it. A read that was never launched
+    // (an earlier one is still parked) is neither: it keeps whatever strikes the path had.
+    void RecordWedgeOutcome(string path, CandidateRead read)
+    {
+        if (read.Outcome == CandidateOutcome.Abandoned) WedgeTracker.RecordAbandoned(Pid, path);
+        else if (read.Measured) WedgeTracker.RecordAnswer(path);
+    }
+
+    void LogWedgeSkip(string path) =>
+        Logger.Log($"MOUSE_WEDGE_SKIP device={DeviceName} path={path} skips_left={WedgeTracker.PollsSkipped(path)} (an earlier read of this interface never answered; nothing measured here)");
 
     // Same order AdaptivePoller.ReadingRank uses when collapsing a device's collections.
     static int SentinelRank(int pct) => pct == -2 ? 1 : 0;
@@ -314,19 +488,22 @@ internal sealed class MouseBatteryDevice : IBatteryDevice
     // never assigns this field, so a per-thread slot costs nothing there.
     //
     // The cost of that isolation: a hook does NOT survive a thread hop. It is installed on the
-    // thread that assigns it and is null everywhere else, so a test that drives a read through
-    // AdaptivePoller.ReadBatteryGuarded (AdaptivePoller.cs:58 runs it as
-    // Task.Run(device.GetBatteryPercent)) finds no hook on the pool thread, silently takes the
-    // real HID path, and fails for a reason unrelated to what it set out to test. No test does
-    // this today. One that wants to either installs the hook on whatever runs on the far side of
-    // the hop, or calls GetBatteryPercent directly and leaves the poller out of it.
+    // thread that assigns it and is null everywhere else. ReadBounded is why a blocking hook can
+    // still exercise the budget: it READS this field on the calling thread and hands the value
+    // over as a closure, so the per-thread isolation holds and the pool worker still runs the
+    // test's canned read. What is still not survivable is a hop BEFORE GetBatteryPercent - a test
+    // that drives a read through AdaptivePoller.ReadBatteryGuarded (AdaptivePoller.cs runs it as
+    // Task.Run(device.GetBatteryPercent)) finds no hook when ReadBounded looks, silently takes
+    // the real HID path, and fails for a reason unrelated to what it set out to test. No test
+    // does this today. One that wants to either installs the hook on whatever runs on the far
+    // side of that hop, or calls GetBatteryPercent directly and leaves the poller out of it.
     [ThreadStatic]
     internal static Func<string, BatteryChannelAnswer?, int>? ReadCandidateHook;
 
+    // The native read of one candidate. ALWAYS reached through ReadBounded, which is what gives
+    // it its wall-clock budget and what substitutes the hook above - nothing calls this directly.
     int ReadCandidate(string path, BatteryChannelAnswer? learned = null)
     {
-        if (ReadCandidateHook is { } hook) return hook(path, learned);
-
         if (DeviceRegistry.IsHandsFreeOrIphonePath(path))
         {
             Logger.Log($"MOUSE_REJECT_HANDSFREE device={DeviceName} path={path}");
@@ -849,6 +1026,62 @@ internal sealed class MouseBatteryDevice : IBatteryDevice
     }
 }
 
+// Where the candidate walk's rotation lives between polls.
+//
+// Kept here, beside the learned answer and for the same reason: DeviceRegistry.Discover rebuilds
+// every MouseBatteryDevice each cycle, so a rotation held in an instance field would be 0 again
+// on every tick and the walk would start at the same place forever. Keyed by PID like the
+// channel store, and in memory only - this is scheduling, not a measured fact, and nothing about
+// it belongs in config.ini.
+//
+// THE BOUND it buys. The walk always starts at the preferred candidate - that is the one that
+// answered last time, and the common case must stay one read - so only the non-preferred part
+// rotates. With C candidates that part holds C-1 of them, the offset advances by one on every
+// walk that left a candidate unexamined, and the budgets guarantee at least TWO launches per
+// walk (WalkBudget is 2 x CandidateReadBudget, and the check is made before each launch, so one
+// overrunning read cannot consume the whole budget). Each non-preferred candidate therefore
+// holds the first post-preferred slot at least once every C-1 polls and is examined there unless
+// it is inside a wedge backoff:
+//
+//   every candidate is examined at least once every C-1 polls
+//
+// For the shapes this app actually sees - a v1/v2 with a pointer and a vendor collection plus a
+// USB candidate (C=3), a v3 with its BT and USB col02 (C=2) - that is two polls and one poll.
+internal static class BatteryWalkMemory
+{
+    static readonly object _gate = new();
+    static readonly Dictionary<string, int> _offsets = new(StringComparer.OrdinalIgnoreCase);
+
+    // The rotation of this PID's non-preferred candidates, reduced to the tail length. Reduced
+    // on read as well as on write because a mouse's candidate count changes between polls when
+    // a cable is plugged in or a collection disappears.
+    internal static int Offset(string pid, int tail)
+    {
+        if (tail < 1) return 0;
+        lock (_gate) return _offsets.TryGetValue(pid, out int offset) ? offset % tail : 0;
+    }
+
+    // The walk left a candidate unexamined - cut by the budget, skipped as wedged, or abandoned.
+    // Move on one, so the next poll reaches what this one could not.
+    internal static void Advance(string pid, int tail)
+    {
+        if (tail < 1) return;
+        lock (_gate)
+        {
+            _offsets.TryGetValue(pid, out int offset);
+            _offsets[pid] = (offset + 1) % tail;
+        }
+    }
+
+    // A real percent arrived, so the walk is back to its one-read common case and owes rotation
+    // nothing. Dropped rather than zeroed: an entry is only worth keeping while a walk is
+    // failing, and this store must not grow for the life of the process.
+    internal static void Settle(string pid)
+    {
+        lock (_gate) _offsets.Remove(pid);
+    }
+}
+
 // Where a learned answer lives at run time.
 //
 // It cannot live in a MouseBatteryDevice: DeviceRegistry.Discover rebuilds every device object
@@ -895,16 +1128,13 @@ internal static class BatteryChannelMemory
     // disagree on case. The read-modify-write needs the lock Config uses for _batteryChannel; a
     // Volatile read would not make it atomic.
     //
-    // "One strike per poll" is NOT guaranteed, and the paragraph above may be read as if it
-    // were. AdaptivePoller.ReadBatteryGuarded (AdaptivePoller.cs:54-70) runs each read as
-    // Task.Run(device.GetBatteryPercent) and, on timeout, logs POLL_DEVICE_TIMEOUT and returns
-    // without cancelling anything - the abandoned task keeps running and still counts its strike
-    // here, because this streak is process-wide and keyed on product id while the device objects
-    // are rebuilt every cycle. So an abandoned read and the next cycle's read can spend two
-    // strikes between them and three strikes can land in two polls. The lock keeps the count
-    // itself correct; what is approximate is the mapping from strikes to polls. The error only
-    // ever runs towards forgetting SOONER - that is, back towards the one-strike behaviour this
-    // replaced - never towards holding a dead answer longer, so it cannot defeat self-healing.
+    // A strike is counted by the learned read's CALL SITE, and only when that read actually
+    // MEASURED a failure. An abandoned read - the native call overran
+    // MouseBatteryDevice.CandidateReadBudget and was left parked on a worker - counts nothing:
+    // its result is discarded wherever it eventually lands, and a read that never completed is
+    // no evidence that the remembered channel stopped working. Before the walk was bounded the
+    // abandoned task still ran to completion through this store and spent a strike nobody
+    // watched, which is how three strikes could land inside two polls.
     static readonly object _failGate = new();
     static readonly Dictionary<string, int> _failedReads = new(StringComparer.OrdinalIgnoreCase);
 

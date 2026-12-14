@@ -321,6 +321,8 @@ Log file: `%APPDATA%\MagicMouseTray\debug.log`
 | `MOUSE_CHANNEL_TRY` / `MOUSE_CHANNEL_OK` / `MOUSE_BATTERY_OK` | The battery read on a remembered channel: what was attempted, what the device answered, what the tray showed. **Printed once, then not again until something changes** — see below |
 | `MOUSE_CHANNEL_FAIL pid=… reason=…` | A battery read that did not answer. Never suppressed: every failed poll is in the log |
 | `MOUSE_CHANNEL_LEARNED` / `MOUSE_RELEARN` / `MOUSE_CANDIDATE_SWITCH` | The remembered channel was found, forgotten after three consecutive failures, or moved to another interface. Never suppressed |
+| `MOUSE_READ_ABANDONED` / `MOUSE_READ_PENDING` | A read that outran the 1.5 s the tray allows one interface and was abandoned, or one that was not started because the previous read of that interface is still running. **Neither is an answer**: nothing was measured, so nothing is claimed |
+| `MOUSE_WEDGE_SKIP` / `MOUSE_WALK_CUT` | An interface skipped because its last read never answered (1, 2, 4, then 8 polls, then tried again), or a 3 s read that stopped early — the line names the interfaces it did not reach |
 | `OPEN_FAILED err=5` | COL01 skipped (Windows holds that handle) |
 | `DRIVER_CHECK status=... scm=running\|stopped` | Per-device driver health. `scm=stopped` means the filter .sys is not loaded even if the INF name still says KMDF. |
 | `DEVICE_ENABLE pid=… sidecar=ok\|failed\|no-instances` | Tray enable/disable result |
