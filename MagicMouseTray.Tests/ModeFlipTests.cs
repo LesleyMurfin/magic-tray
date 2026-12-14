@@ -934,6 +934,58 @@ public class ModeFlipTests
     }
 
     [Fact]
+    public void ARecordDescribingNoScrollMode_IsAnsweredByTheMouse_NotByTheRecord()
+    {
+        // A sentinel that PARSES and describes no Mode B: one recorded key
+        // that carried no LowerFilters value at all, so there is no
+        // Apple-family name anywhere in it. It is exactly as restorable as no
+        // record whatsoever - neither has a value to write - and the restore
+        // offer for this state promises a look at the mouse rather than a
+        // write, so the look is the only thing allowed to decide the verdict.
+        Assert.True(ModeFlip.TryParseSentinel(
+            ModeFlip.FormatSentinel(Sentinel(NoValue())), out var read));
+        Assert.NotNull(read);
+        Assert.Null(ModeFlip.RestoreSequence(read!));
+
+        // Seen scrolling: the wheel is working. This branch used to report
+        // RestoreFailed - "your scroll wheel may be dead" - on every reading
+        // alike, which handed a measured-fine mouse a dead-wheel verdict.
+        var live = ModeFlip.NothingToRestoreResult(
+            read, DriverStatus.PathAPatched, ModeBObservation.InModeB);
+        Assert.Equal(ModeFlipOutcome.Ok, live.Outcome);
+        Assert.True(live.RestoredToModeB);
+        Assert.Equal(ModeBObservation.InModeB, live.Observed);
+        Assert.DoesNotContain("may be dead", live.Detail, StringComparison.Ordinal);
+
+        // Not on the bus: nothing is proven either way, so neither the
+        // reassurance nor the warning is earned.
+        var away = ModeFlip.NothingToRestoreResult(
+            read, DriverStatus.PathAPatched, ModeBObservation.NotObservable);
+        Assert.Equal(ModeFlipOutcome.NoInstances, away.Outcome);
+        Assert.False(away.RestoredToModeB);
+        Assert.Equal(ModeBObservation.NotObservable, away.Observed);
+
+        // Seen split: the wheel IS dead now, and the record names nothing to
+        // put back - so the warning is earned, and it quotes the record.
+        var split = ModeFlip.NothingToRestoreResult(
+            read, DriverStatus.PathAPatched, ModeBObservation.InModeA);
+        Assert.Equal(ModeFlipOutcome.StrandedInModeA, split.Outcome);
+        Assert.False(split.RestoredToModeB);
+        Assert.Equal(ModeBObservation.InModeA, split.Observed);
+        Assert.Contains("no scroll-mode filter", split.Detail, StringComparison.Ordinal);
+
+        // The same three answers with no record at all: the two states stand
+        // identically, so they may not differ in what they claim of the mouse.
+        foreach (var observed in new[]
+            { ModeBObservation.InModeB, ModeBObservation.NotObservable, ModeBObservation.InModeA })
+        {
+            Assert.Equal(
+                ModeFlip.NothingToRestoreResult(null, DriverStatus.PathAPatched, observed).Outcome,
+                ModeFlip.NothingToRestoreResult(read, DriverStatus.PathAPatched, observed).Outcome);
+        }
+    }
+
+    [Fact]
     public void DriverChanged_RefusalNamesTheValueItDidNotWriteAndTheKeyItBelongsOn()
     {
         var detail = ModeFlip.DriverChangedDetail(Sentinel(NoValue(), Carrier()));
