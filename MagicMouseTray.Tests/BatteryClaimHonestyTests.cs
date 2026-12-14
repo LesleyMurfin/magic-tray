@@ -8,7 +8,10 @@ namespace MagicMouseTray.Tests;
 //
 // DriverAdvisor already refuses to copy one model's measurement onto another
 // for the v1/v2 mice - HasMeasuredBattery(pid) exists for exactly that, and
-// 0269 and 0310 carry Unknown because no hardware was ever read. The same rule
+// 0310 carries Unknown because no hardware was ever read or reported. The
+// 0269 is the one in between: never read here, reported twice from the field
+// (HasFieldReportedBattery, issues #124 and #164), so only its Stock Windows
+// row is affirmative and its Boot Camp row stays Unknown. The same rule
 // was never applied to the other two kinds:
 //
 //   KeyboardOptions  (DriverAdvisor.KeyboardStockOption) - Battery: Works,
@@ -68,6 +71,9 @@ public class BatteryClaimHonestyTests
             (DeviceKind.MagicMouseV1, "030d", null, true),
             (DeviceKind.MagicMouseV1, "030D", SdpPatchState.Unknown, true),
             // v2 0269 and the Apple Wireless Mouse 0310: :57 "UNMEASURED".
+            // Reported is not measured: the 0269's two field reports are a
+            // different gate (HasFieldReportedBattery) and may not promote it
+            // here.
             // 0310 arrives as DeviceKind.MagicMouseV1 on purpose (battery
             // chemistry), so the kind may not promote it.
             (DeviceKind.MagicMouseV2, "0269", null, false),
@@ -103,9 +109,20 @@ public class BatteryClaimHonestyTests
     }
 
     // The invariant the per-cell edits kept breaking: no option, on any device,
-    // in any patch state, may predict a working battery without the
-    // measurement behind it - and no option may call a battery dead either,
-    // because Unknown is untested hardware and never a fault.
+    // in any patch state, may predict a working battery without evidence about
+    // THIS device in THIS state behind it - and no option may call a battery
+    // dead either, because Unknown is untested hardware and never a fault.
+    //
+    // Two grades of evidence qualify, and only these two:
+    //   HasMeasuredBattery(kind, pid, sdp) - read here, on this project's own
+    //     hardware.
+    //   HasFieldReportedBattery(pid)       - the 0269, where two independent
+    //     testers read a percent on Stock Windows (73% in #124, 83% in #164)
+    //     and the device's own descriptor shows the channel that delivers it.
+    //     The two grades stay separate gates on purpose: reports never
+    //     accumulate into a measurement, and only the Stock Windows row of
+    //     that table is affirmative - the Boot Camp row stays Unknown, pinned
+    //     row by row in DriverAdviceViewTests.
     [Fact]
     public void No_option_predicts_a_battery_the_project_has_never_measured()
     {
@@ -113,15 +130,16 @@ public class BatteryClaimHonestyTests
         {
             foreach (var sdp in AllPatchStates())
             {
-                var measured = DriverAdvisor.HasMeasuredBattery(kind, pid, sdp);
+                var evidenced = DriverAdvisor.HasMeasuredBattery(kind, pid, sdp)
+                             || DriverAdvisor.HasFieldReportedBattery(pid);
                 foreach (var option in DriverAdvisor.OptionsFor(kind, pid, sdp))
                 {
-                    if (!measured)
+                    if (!evidenced)
                     {
                         Assert.False(
                             option.Battery == CapabilityExpectation.Works,
                             $"{kind}/{pid}/{Name(sdp)} option {option.Id} claims a battery "
-                            + "this project has never measured");
+                            + "neither measured here nor reported from the field");
                     }
 
                     Assert.NotEqual(CapabilityExpectation.Dead, option.Battery);

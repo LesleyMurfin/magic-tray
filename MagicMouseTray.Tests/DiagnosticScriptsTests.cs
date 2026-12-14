@@ -17,6 +17,7 @@ public class DiagnosticScriptsTests
         DiagnosticScripts.DiagnoseDriver,
         DiagnosticScripts.DiagnoseAndRecover,
         DiagnosticScripts.BtStackSnapshot,
+        DiagnosticScripts.HidReport,
     ];
 
     [Fact]
@@ -38,6 +39,16 @@ public class DiagnosticScriptsTests
         var diag = tree.WriteRoot("diagnose-driver.ps1");
 
         Assert.Equal(diag, DiagnosticScripts.Find(DiagnosticScripts.DiagnoseDriver, tree.Start));
+    }
+
+    [Fact]
+    public void Find_HidReport_FromNestedBin_WalksUpToScripts()
+    {
+        using var tree = FakeTree.Create();
+        var hid = tree.WriteScripts("mm-hid-report.ps1");
+
+        Assert.Equal(hid, DiagnosticScripts.Find(DiagnosticScripts.HidReport, tree.Start));
+        Assert.Equal(hid, DiagnosticScripts.Find("mm-hid-report.ps1", tree.Start));
     }
 
     [Fact]
@@ -111,6 +122,7 @@ public class DiagnosticScriptsTests
                 "diagnose-driver.ps1",
                 "diagnose-and-recover.ps1",
                 "mm-bt-stack-snapshot.ps1",
+                "mm-hid-report.ps1",
             },
             MenuScriptNames);
 
@@ -173,11 +185,13 @@ public class DiagnosticScriptsTests
         Assert.Equal("Run diagnose-driver.ps1", DiagnosticScripts.DiagnoseDriverLabel);
         Assert.Equal("Run diagnose-and-recover.ps1", DiagnosticScripts.DiagnoseAndRecoverLabel);
         Assert.Equal("Run mm-bt-stack-snapshot.ps1", DiagnosticScripts.BtStackSnapshotLabel);
+        Assert.Equal("Run mm-hid-report.ps1", DiagnosticScripts.HidReportLabel);
 
         Assert.DoesNotContain("PATH-A", DiagnosticScripts.CaptureStateLabel, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("PATH-A", DiagnosticScripts.DiagnoseDriverLabel, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("PATH-A", DiagnosticScripts.DiagnoseAndRecoverLabel, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("PATH-A", DiagnosticScripts.BtStackSnapshotLabel, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("PATH-A", DiagnosticScripts.HidReportLabel, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Show driver state", DiagnosticScripts.CaptureStateLabel, StringComparison.OrdinalIgnoreCase);
     }
 

@@ -36,7 +36,17 @@ internal sealed class AdaptivePoller : IDisposable
     internal static readonly TimeSpan DeviceSetProbeInterval = TimeSpan.FromSeconds(15);
 
 
-    internal AdaptivePoller(Config config) => _config = config;
+    internal AdaptivePoller(Config config)
+    {
+        _config = config;
+        // The learned battery channel per PID is persisted in config.ini, but the objects that
+        // read batteries (MouseBatteryDevice) are rebuilt by DeviceRegistry.Discover on every
+        // cycle and never see a Config. This is the one place that owns both the process's
+        // single Config instance and the thread the reads happen on, so it is where the
+        // reader's learned-answer store is pointed at that instance. Config remains the only
+        // writer of the file - nothing here loads a second copy.
+        BatteryChannelMemory.Attach(config);
+    }
 
     // Reads one device's battery with a hard timeout and exception guard so a single slow or
     // throwing device can't stall the poll loop. On timeout/throw the device is logged (so the
@@ -62,6 +72,7 @@ internal sealed class AdaptivePoller : IDisposable
     // Ranks a battery reading when collapsing a device's multiple HID collections to one:
     // a real percentage (0-100) beats -2 (present but unreadable) beats -1 (not found).
     static int ReadingRank(int pct) => pct >= 0 ? pct + 2 : (pct == -2 ? 1 : 0);
+
     // True when the Discover DeviceName set differs (order and duplicates ignored).
     internal static bool DeviceSetChanged(IEnumerable<string> oldNames, IEnumerable<string> newNames)
     {
@@ -137,11 +148,40 @@ internal sealed class AdaptivePoller : IDisposable
                             continue;
 
                         int best = -1;
+
+                        // The probe travels WITH the reading that won rather
+                        // than beside it: the number the tray publishes and the
+                        // fact the planner judges have to come from the same
+                        // HID collection, and carrying it here makes that true
+                        // by construction instead of by trusting the shape of
+                        // the group.
+                        //
+                        // Today the group is a single device, so nothing here
+                        // can mis-pair: DeviceRegistry.TryClassify rejects
+                        // every v3 path that is not the battery collection
+                        // (DeviceRegistry.cs:121-122, so COL01 is never a
+                        // device at all), Discover then keeps one device per
+                        // PID (:46-50), and each DeviceName in KnownMice maps
+                        // to exactly one PID. A reading of -1 additionally
+                        // never carries a probe: every -1 return in
+                        // MouseBatteryDevice is upstream of its CaptureProbe.
+                        BatteryProbe? bestProbe = null;
                         foreach (var device in group)
                         {
                             int pct = ReadBatteryGuarded(device, DeviceReadTimeout);
-                            if (ReadingRank(pct) > ReadingRank(best)) best = pct;
+                            if (ReadingRank(pct) <= ReadingRank(best))
+                                continue;
+
+                            best = pct;
+                            bestProbe = (device as MouseBatteryDevice)?.LastProbe;
                         }
+
+                        // Publish only the survivor. A group with no v3 probe at
+                        // all publishes nothing, which leaves the snapshot's
+                        // field null - no evidence, and no evidence raises
+                        // nothing.
+                        if (bestProbe is not null)
+                            DeviceDiagReader.PublishBatteryProbe(pid, bestProbe);
 
                         if (best == -1)
                         {
@@ -179,6 +219,17 @@ internal sealed class AdaptivePoller : IDisposable
                 {
                     if (!_lastSeen.TryGetValue(name, out var meta)) continue;
                     _consecutiveFailures.Remove(name);
+                    // A device that stopped being discovered cannot "fail" a read, so its
+                    // partial learned-channel streak must not survive to be spent on its
+                    // reconnect - MouseBatteryDevice's LIMITATION note names this as the
+                    // poller's job, because only a cycle knows what discovery returned.
+                    //
+                    // NOT covered, and no seam is invented to pretend otherwise: reaching it
+                    // needs DeviceRegistry.Discover to return a live HID node on one cycle and
+                    // not the next, and neither exists on the host this suite runs on. Deleting
+                    // it leaves the suite green and costs a reconnecting device its clean slate:
+                    // inherited strikes plus one fresh failure drop a channel that still works.
+                    BatteryChannelMemory.ClearFailedReads(meta.Pid);
                     if (ShouldSkipPid(_config, meta.Pid)) continue;
                     BatteryChanged?.Invoke(-1, name, meta.Kind, meta.Pid);
                 }

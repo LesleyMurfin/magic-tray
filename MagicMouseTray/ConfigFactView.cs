@@ -17,7 +17,7 @@ namespace MagicMouseTray;
 // ---------------------------------------------------------------
 // A RepairPlanner finding is a measured fault on the device in front of the
 // user right now: the pointer child is missing, the filter is bound but
-// stopped, two filters are registered (RepairPlanner.cs:5-17). A ConfigFact is
+// stopped, two filters are registered (RepairPlanner.cs:5-20). A ConfigFact is
 // a property of the PC that at most EXPLAINS such a fault - Test Mode off does
 // not break anything by itself, it only means Windows will refuse to load a
 // self-signed driver if one is there. So the device fault is the more specific,
@@ -122,7 +122,7 @@ internal static class ConfigFactView
     // One display line per fact, most severe first. Severity is spelled as a
     // word: the console and the tray's own menu font mangle glyphs, and the
     // capability rows next to these already carry their state in words
-    // ("Scroll: not working - ...", DeviceCapability.cs:113-156).
+    // ("Scroll: not working - ...", DeviceCapability.cs:163-223).
     internal static IReadOnlyList<string> Rows(IReadOnlyList<ConfigFact> facts)
     {
         var ordered = Ordered(facts);
@@ -229,7 +229,7 @@ internal static class ConfigFactView
 
         // Fault B in docs/ENABLE-DISABLE.md:93-99. The Apple multitouch enable
         // FEATURE report is owned by the driver package's watcher, and a second
-        // sender inside Magic Tray is an explicit NON-GOAL (RepairPlanner.cs:28-34).
+        // sender inside Magic Tray is an explicit NON-GOAL (RepairPlanner.cs:31-37).
         // So this line names the package as the owner and must never grow into
         // an instruction for the tray to send the report itself.
         SystemConfigChecker.WatcherFactId =>
