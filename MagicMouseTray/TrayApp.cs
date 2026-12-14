@@ -847,6 +847,12 @@ internal sealed class TrayApp : IDisposable
             UpdateBatteryReadsVisibility();
         };
 
+        // Built before any sweep has run, from the field initialisers: no findings, no
+        // snapshots, nothing attempted. That is not a clean PC, and RepairPlanner.MenuLabel
+        // does not read it as one - EvidenceComplete refuses an empty snapshot list, so the row
+        // opens with "some checks could not run" and the first successful RefreshFindings
+        // replaces it. It matters because a first menu open whose sweep throws returns early
+        // without touching this text, leaving whatever it says standing on screen.
         _repairItem = new ToolStripMenuItem(
             TrayMenu.MenuText(RepairPlanner.MenuLabel(_findings, _snapshots, _attemptedDeviceCount)));
         if (_findings.Count > 0)

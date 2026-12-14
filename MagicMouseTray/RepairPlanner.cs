@@ -512,8 +512,8 @@ internal static class RepairPlanner
 
     // Was every driver/connection signal the rules can fire on actually
     // resolved on this PC - and did every device the sweep attempted produce
-    // a snapshot to resolve it on? Two of the four signals are tri-states
-    // whose null means "never measured": rule 2b fires only on
+    // a snapshot to resolve it on? Two of those signals are tri-states whose
+    // null means "never measured": rule 2b fires only on
     // FilterInStack == false and rule 2c only on PointerChildLive == false
     // (both predicates are in PlanOne above), so on a PC where
     // DEVPKEY_Device_Stack is unreadable (TEST-PLAN D19) or no Bluetooth
@@ -558,8 +558,28 @@ internal static class RepairPlanner
     // whole PC: one unread device among otherwise fully measured ones is
     // still a claim the checker cannot make, whether it was read and left a
     // tri-state unresolved or never came back from the reader at all.
+    //
+    // An EMPTY list is the third gap, and it is not a clean PC. A real sweep
+    // cannot produce one: DeviceSnapshotReader.Read walks
+    // DeviceSnapshotReader.CatalogPids and ReadPid returns a snapshot even for
+    // a catalog device this PC never owned, so zero snapshots means no sweep
+    // has run. The tray builds the repair row at construction from the
+    // initialisers - MenuLabel([], [], 0) - and before this it read as the
+    // unqualified all-clear from no evidence at all, which is exactly what it
+    // still says if the first RefreshFindings throws and returns early.
+    //
+    // LastBatteryPct is a rule input like the rest: rule 2d fires on a
+    // connected keyboard reading -2, and null means no poll has produced a
+    // reading for that PID yet - the first menu open before the first poll
+    // lands, or any live keyboard the poller is skipping. An unresolved
+    // battery signal on a device whose battery these rules DO speak for is a
+    // gap in exactly the sense the tri-states are. On a mouse it is not: rule
+    // 2d is gated on DriverHealthChecker.IsKeyboardPid and a mouse sentinel is
+    // deliberately silent here, so no rule could have fired on it either way.
     static bool EvidenceComplete(IReadOnlyList<DeviceSnapshot> snapshots, int attemptedDeviceCount)
     {
+        if (snapshots.Count == 0)
+            return false;
         if (snapshots.Count < attemptedDeviceCount)
             return false;
         for (int i = 0; i < snapshots.Count; i++)
@@ -570,6 +590,9 @@ internal static class RepairPlanner
             if (snapshot.PointerChildLive is null)
                 return false;
             if (snapshot.BoundFilterName is not null && snapshot.FilterInStack is null)
+                return false;
+            if (snapshot.LastBatteryPct is null
+                && DriverHealthChecker.IsKeyboardPid(snapshot.Pid))
                 return false;
         }
         return true;

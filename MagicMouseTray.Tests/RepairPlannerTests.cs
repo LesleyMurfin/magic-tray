@@ -1069,7 +1069,9 @@ public class RepairPlannerTests
         var findings = RepairPlanner.Plan([mouse, keyboard]);
 
         Assert.Empty(findings);
-        Assert.Equal("No problems found", RepairPlanner.MenuLabel(findings));
+        // And the row names the gap rather than vouching for what it could not
+        // read: every driver probe on the mouse answered null.
+        Assert.Equal(AllClearUnverified, RepairPlanner.MenuLabel(findings, [mouse, keyboard]));
     }
 
     // --- A device with no wheel is never told to install a scroll driver ---
@@ -1295,8 +1297,8 @@ public class RepairPlannerTests
     private const string AllClear = "No driver or connection problems found";
 
     // What the row must say instead when the planner could not read the
-    // driver/connection evidence it is about to vouch for. Two of the four
-    // driver/connection signals are tri-states whose null means "never
+    // driver/connection evidence it is about to vouch for. Two of those
+    // signals are tri-states whose null means "never
     // measured" (FilterInStack, PointerChildLive), and DeviceSnapshotReader
     // leaves both null whenever DEVPKEY_Device_Stack is unreadable or no
     // Bluetooth COL01 key exists. In that state rules 2b and 2c are correctly
@@ -1441,7 +1443,11 @@ public class RepairPlannerTests
             bthenumLiveCount: 1,
             boundFilterName: null,
             filterPackagePresent: true,
-            filterInStack: null);
+            filterInStack: null,
+            // A keyboard's battery IS a rule input (rule 2d), so it has to be
+            // measured here or the row degrades for that reason instead and
+            // this test would stop being about FilterInStack at all.
+            lastBatteryPct: 64);
         var boundButUnread = Snap(
             pid: "0267",
             bthenumLiveCount: 1,
@@ -1449,7 +1455,8 @@ public class RepairPlannerTests
             filterPackagePresent: true,
             filterServiceRunning: true,
             filterCandidates: [BoundKmdfVariant],
-            filterInStack: null);
+            filterInStack: null,
+            lastBatteryPct: 64);
 
         Assert.Empty(RepairPlanner.Plan([keyboard]));
         Assert.Equal(AllClear, RepairPlanner.MenuLabel([], [keyboard]));
@@ -1507,7 +1514,8 @@ public class RepairPlannerTests
             pid: "0267",
             bthenumLiveCount: 1,
             boundFilterName: null,
-            filterPackagePresent: true);
+            filterPackagePresent: true,
+            lastBatteryPct: 64);
 
         Assert.Empty(RepairPlanner.Plan([mouse, keyboard]));
         Assert.Equal(
@@ -1539,6 +1547,71 @@ public class RepairPlannerTests
         Assert.Empty(RepairPlanner.Plan([]));
         Assert.Equal(
             AllClearUnverified, RepairPlanner.MenuLabel([], [], attemptedDeviceCount: 3));
+    }
+
+    // B9. The same hole without even a count behind it, which is the call the
+    // tray really makes: TrayApp builds the repair row from its field
+    // initialisers - MenuLabel([], [], 0) - before any sweep has run, and a
+    // first menu open whose sweep throws logs REPAIR_FINDINGS_FAIL and returns
+    // early without replacing the text. Zero snapshots is never "checked and
+    // clean": a real sweep cannot produce an empty list, because
+    // DeviceSnapshotReader.ReadPid returns a snapshot even for a catalog
+    // device this PC never owned.
+    [Fact]
+    public void MenuLabel_NoSweepHasRunAtAll_DoesNotSpeakTheUnqualifiedAllClear()
+    {
+        Assert.Equal(AllClearUnverified, RepairPlanner.MenuLabel([], []));
+        Assert.Equal(
+            AllClearUnverified, RepairPlanner.MenuLabel([], [], attemptedDeviceCount: 0));
+    }
+
+    // B4. Rule 2d is a rule and LastBatteryPct is its only input, so a
+    // connected keyboard whose battery has never been read is an unresolved
+    // signal in exactly the sense FilterInStack and PointerChildLive are. It
+    // was the one rule input EvidenceComplete treated as measured when it was
+    // null: the first menu open before the first poll result lands, and
+    // permanently on any live keyboard the poller is skipping.
+    //
+    // A mouse is out of scope for the same reason the sentinel rows above are:
+    // rule 2d is gated on DriverHealthChecker.IsKeyboardPid, so no rule could
+    // have fired on a mouse battery whatever it read.
+    [Fact]
+    public void MenuLabel_ConnectedKeyboardBatteryNeverRead_DoesNotEarnTheFullClaim()
+    {
+        var unread = Snap(
+            pid: "0267",
+            bthenumLiveCount: 1,
+            boundFilterName: null,
+            filterPackagePresent: true,
+            filterInStack: null,
+            lastBatteryPct: null);
+        var measured = Snap(
+            pid: "0267",
+            bthenumLiveCount: 1,
+            boundFilterName: null,
+            filterPackagePresent: true,
+            filterInStack: null,
+            lastBatteryPct: 64);
+
+        Assert.Empty(RepairPlanner.Plan([unread]));
+        Assert.Equal(AllClearUnverified, RepairPlanner.MenuLabel([], [unread]));
+        Assert.Equal(AllClear, RepairPlanner.MenuLabel([], [measured]));
+
+        // The sentinel rule 2d DOES fire on is unaffected: an unread battery
+        // softens the all-clear, a -2 still raises the finding itself.
+        var blocked = Snap(
+            pid: "0267",
+            bthenumLiveCount: 1,
+            boundFilterName: null,
+            filterPackagePresent: true,
+            filterInStack: null,
+            lastBatteryPct: -2);
+        Assert.Equal(
+            RepairProblem.BatteryReadBlocked,
+            Assert.Single(RepairPlanner.Plan([blocked])).Problem);
+
+        // A mouse that was never read keeps the full claim.
+        Assert.Equal(AllClear, RepairPlanner.MenuLabel([], [HealthyV3(lastBatteryPct: null)]));
     }
 
     // A caller that did not run a sweep has no attempted count to give, and an
