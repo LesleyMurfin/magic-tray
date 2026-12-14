@@ -270,7 +270,8 @@ $sinks = @(
 # then compared to each other. Discovery is by content - a script that defines
 # one of these functions is in scope the day it is written, which is the only
 # arrangement that does not need somebody to remember this file.
-$scriptsDir = Split-Path -Parent $PSScriptRoot | Join-Path -ChildPath 'scripts'
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$scriptsDir = Join-Path $repoRoot 'scripts'
 $pinned = $PSBoundParameters.ContainsKey('ScriptPath')
 
 if ($pinned) {
@@ -294,7 +295,6 @@ if ($pinned) {
     )
 }
 
-$repoRoot = Split-Path -Parent $PSScriptRoot
 $failures = [System.Collections.Generic.List[string]]::new()
 $assertions = 0
 $summary = [System.Collections.Generic.List[string]]::new()

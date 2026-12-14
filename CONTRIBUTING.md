@@ -37,7 +37,7 @@ pwsh -File scripts/check-aeo.ps1                                          # aeo-
 pwsh -File scripts/check-version-sync.ps1                                 # Version sync, if you touched a version string
 python3 scripts/check-winget-manifest.py                                  # Winget manifest, if you touched packaging/winget (needs: pip install PyYAML)
 python3 scripts/check-workflow-pwsh.py                                    # PowerShell lint: pwsh inside .github/workflows/*.yml (needs: pip install PyYAML)
-pwsh -File scripts/check-redaction.ps1                                    # PowerShell lint: the ConvertTo-MacSafeText corpus, if you touched mm-hid-report.ps1
+pwsh -File scripts/check-redaction.ps1                                    # PowerShell lint: the ConvertTo-MacSafeText corpus, if you touched a redaction sink under `scripts/`
 Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1 -Severity Error,Warning
 ```
 

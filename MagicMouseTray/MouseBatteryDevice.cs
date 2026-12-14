@@ -249,7 +249,7 @@ internal sealed class MouseBatteryDevice : IBatteryDevice
             // n == 0 is the preferred candidate; after that walk 0..Count-1 skipping it.
             int idx = n == 0 ? preferred : (n - 1 >= preferred ? n : n - 1);
             int pct = ReadCandidate(_candidates[idx]);
-            if (pct >= 0)
+            if (pct >= MinValidPercent)
             {
                 if (idx != preferred)
                     Logger.Log($"MOUSE_CANDIDATE_SWITCH device={DeviceName} path={_candidates[idx]} (battery answers on this collection)");
