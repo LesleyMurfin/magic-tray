@@ -9,11 +9,19 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.11.1" />
     <PackageReference Include="xunit" Version="2.9.2" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\MagicMouseTray\MagicMouseTray.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The driver pin tripwire. DriverPackageCatalogTests compares
+         DriverPackageCatalog's two pin constants against this file, so neither
+         can move alone without reddening the required `Build and test` check.
+         Embedded rather than copied: the lock lives at the repository root and
+         the test must not have to find it from bin/. -->
+    <EmbeddedResource Include="..\driver-pin.lock" LogicalName="driver-pin.lock" />
   </ItemGroup>
 </Project>

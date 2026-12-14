@@ -110,7 +110,7 @@
             "name": "What does the community driver for the 2024 Magic Mouse do?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "The community driver for the 2024 USB-C Magic Mouse is meant to sit between the mouse and Windows, watch your fingers move across the top surface, and turn that movement into ordinary scrolling. You can't get it yet. Its own files still say work in progress, and no installer is published."
+              "text": "The community driver for the 2024 USB-C Magic Mouse is meant to sit between the mouse and Windows, watch your fingers move across the top surface, and turn that movement into ordinary scrolling. You can't get it yet. Its own files still say work in progress: the package carries the installer, but no signed build of the driver, and the installer stops as soon as it looks for one."
             }
           },
           {
@@ -245,7 +245,7 @@
         </details>
         <details id="community">
           <summary>What does the community driver for the 2024 Magic Mouse do? <svg class="chev" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
-          <div class="a-body"><p>The community driver for the 2024 USB-C Magic Mouse is meant to sit between the mouse and Windows, watch your fingers move across the top surface, and turn that movement into ordinary scrolling. You can't get it yet. Its own files still say work in progress, and no installer is published.</p></div>
+          <div class="a-body"><p>The community driver for the 2024 USB-C Magic Mouse is meant to sit between the mouse and Windows, watch your fingers move across the top surface, and turn that movement into ordinary scrolling. You can't get it yet. Its own files still say work in progress: the package carries the installer, but no signed build of the driver, and the installer stops as soon as it looks for one.</p></div>
         </details>
         <details id="paths">
           <summary>Which routes give the 2024 Magic Mouse scrolling on Windows? <svg class="chev" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
@@ -266,7 +266,7 @@
             <tr><th>Route</th><th>You get</th><th>The catch</th></tr>
           </thead>
           <tbody>
-            <tr><td data-label="Route">Community driver</td><td data-label="You get">Scrolling and battery percent</td><td data-label="The catch">Not published. Its files still say work in progress.</td></tr>
+            <tr><td data-label="Route">Community driver</td><td data-label="You get">Scrolling and battery percent</td><td data-label="The catch">No signed build yet, so the installer the tray runs stops before it installs anything.</td></tr>
             <tr><td data-label="Route">Patched Apple driver</td><td data-label="You get">Scrolling, or battery percent, never both</td><td data-label="The catch">Test Mode on, Memory integrity off, unconfirmed.</td></tr>
           </tbody>
         </table>
@@ -275,7 +275,7 @@
           <li id="collections">Two HID collections: COL01 movement and finger position, COL02 battery. On an idle link Windows can cache them merged, losing the finger data.</li>
           <li>A KMDF LowerFilter under the HID stack turns finger movement into wheel events. Apple's <code>applewirelessmouse.sys</code> holds that slot for <code>030D</code> and <code>0269</code>; the community driver claims <code>0323</code>.</li>
           <li>Battery is byte 2 of input report <code>0x90</code> on COL02, not feature report <code>0x47</code>.</li>
-          <li>Tray <strong>KMDF</strong>: snapshots <code>main</code> of <code>magic-mouse-v3-windows-fix</code>, wants <code>v2-kmdf-driver/Install-KMDF.cmd</code>, absent, so it errors with no fallback.</li>
+          <li>Tray <strong>KMDF</strong>: downloads one pinned commit of <code>magic-mouse-v3-windows-fix</code>, checks it against the SHA-256 recorded in the app before anything is unpacked, then runs <code>v2-kmdf-driver/Install-KMDF.cmd</code> after one administrator approval. That installer is in the pinned commit, and it stops with an error because there is no signed driver file. No fallback.</li>
           <li>Tray <strong>Patched Apple driver</strong>: runs <code>v1-binary-patch/installer/Install-MagicMousePatch.ps1</code>, present. Both routes need <code>bcdedit /set testsigning on</code> and HVCI off, both undo.</li>
           <li id="sbagirici">Stack diagram: <a href="https://github.com/sbagirici/apple-magic-mouse-scroll-fix-windows">sbagirici's work</a>, for the older mice.</li>
         </ul>

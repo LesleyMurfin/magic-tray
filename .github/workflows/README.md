@@ -44,6 +44,7 @@ Every row here appears on a pull request. Only the rows marked yes gate it.
 | `DCO sign-off` | `dco.yml` | PR opened/reopened/synchronize/ready_for_review | ubuntu-latest | yes |
 | `aeo-checks` | `ci.yml` | every PR, push `main`, dispatch | ubuntu-latest | no |
 | `no-draft-prs` | `no-draft-prs.yml` | PR opened/reopened/ready_for_review/converted_to_draft/synchronize | ubuntu-latest | no |
+| `Driver pin` | `driver-pin.yml` | PR and push `main` on the catalogue, the lock, the checker or the workflow; Mondays 05:17 UTC; dispatch | ubuntu-latest | no |
 | `CodeQL` | GitHub Advanced Security app, no file in this repo | posted per PR beside `CodeQL (csharp)` | n/a | no |
 | `CodeRabbit` | `coderabbitai` app, no file in this repo | posted per PR; currently reports `skipped` | n/a | no |
 
@@ -58,6 +59,9 @@ not say which is which. These are all of the extras:
   `@id` is worth seeing, not worth blocking a merge on.
 - `no-draft-prs` - `no-draft-prs.yml`. Fails while the pull request is a draft.
   Not in the ruleset, so it does not block the merge button either.
+- `Driver pin` - `driver-pin.yml`. Runs on a pull request only when the
+  catalogue, the lock, the checker or the workflow itself changed, and weekly on
+  `main`. Not in the ruleset.
 - `CodeQL` - the summary the GitHub Advanced Security app posts ("No new alerts
   in code changed by this pull request"). The gating context is the
   similarly-named `CodeQL (csharp)`, the `analyze` job in `codeql.yml`; this
@@ -273,6 +277,43 @@ every other checker is cross-platform PowerShell 7 or Python.
   `no-draft-prs-<ref>`, cancel-in-progress.
 - **Not a ruleset check**: branch protection was not changed, so a red run does
   not block merge until this check is added to the `main` ruleset.
+
+## driver-pin.yml — `Driver pin`
+
+- **Purpose**: `MagicMouseTray/DriverPackageCatalog.cs` pins the v3 driver
+  package to an immutable commit *and* to the SHA-256 of the archive that
+  commit serves, and the tray refuses anything that does not match before it
+  extracts or elevates. That makes the digest load-bearing in both directions:
+  the right value stops a substituted payload, a stale or mistyped one refuses
+  the genuine package on every installed copy, across KMDF, patched Apple and
+  the Stock restore. `/archive/<sha>.zip` is generated on demand rather than
+  stored, so only a download proves the pin still holds.
+  `scripts/check-driver-pin.ps1` fetches it and requires the catalogue,
+  `driver-pin.lock` and the bytes that arrive to agree.
+- **A failed download is not a failed pin**: the script retries three times and
+  then reports `::warning` and exits 0, because no bytes arrived to contradict
+  the constant. Red means bytes arrived and disagreed, or the catalogue and
+  the lock disagreed before the download was attempted.
+- **Not a required check**: it filters its `pull_request` trigger by path, and
+  a required check may never do that (see the rule above the table) — added to
+  the ruleset as it stands, it would block every pull request that leaves the
+  pin alone. Host downtime is *not* the reason: the script fails open, so an
+  unreachable host is already a green run.
+- **What being advisory costs, and what only partly covers it**: a red run
+  here does not block a merge. `driver-pin.lock` records the same commit and
+  digest and `DriverPackageCatalogTests.V3Package_Pin_MatchesTheCommittedLock`
+  fails the required `Build and test` if either catalogue constant moves
+  without it — so a *half* edit cannot merge. That is not a digest check: an
+  author who bumps the commit in both the catalogue and the lock and leaves
+  the digest behind in both still merges green, and this job goes red without
+  blocking. Only the download proves the digest, and the download is here.
+  Closing that needs this job to be required, which needs its `pull_request`
+  path filter dropped and a ruleset change the repository owner makes — not
+  something a pull request can do.
+- **Schedule**: Mondays 05:17 UTC, so an archive regenerated upstream is found
+  before a user's install is.
+- **Permissions**: `contents: read`. **Timeout**: 10 min. **Concurrency**:
+  `driver-pin-<ref>`, cancel-in-progress.
 
 ## winget-submit.yml — `Submit to winget-pkgs`
 

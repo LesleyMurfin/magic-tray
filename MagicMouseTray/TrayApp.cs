@@ -796,7 +796,18 @@ internal sealed class TrayApp : IDisposable
         // would re-ask it. OfferStaleModeARestore queues the modal instead of
         // showing it, so the tray icon appears whether or not anyone is at the
         // keyboard to answer.
-        if (ModeFlip.StaleModeAOnStartup())
+        //
+        // Only when the one-click restore can actually run. A record the
+        // restore would refuse - the user has moved to another driver since, or
+        // the driver the record describes is no longer installed - is not a
+        // reason to open every launch with "scrolling may be dead": the click
+        // cannot help, and the record is deliberately kept in case the user
+        // moves back, so the modal would otherwise return for the life of the
+        // file. The record stays on disk and the gate is re-read at every
+        // start, so the offer returns by itself the moment the user is back on
+        // the driver it was taken under - which is also the only state where
+        // ShowPathAModeSwitch puts "Restore scroll mode" on the menu at all.
+        if (ModeFlip.StaleModeAOnStartup() && ModeFlip.StartupRestoreIsOfferable(_health))
             OfferStaleModeARestore();
 
         if (_config.UpdateCheck)
@@ -2002,9 +2013,9 @@ internal sealed class TrayApp : IDisposable
     // its own OK/Cancel) or a failed one left the config - and through it the
     // menu - claiming a driver that is not on this PC. Only
     // InstallOutcome.Confirmed, which is "the user accepted AND the elevated
-    // step launched", may be remembered. Cancelled, Failed and Unavailable
-    // leave the config exactly as it was, the same way the mode flip persists
-    // nothing (BuildDeviceRow, flip handler).
+    // step launched", may be remembered. Cancelled, Failed, Unavailable and
+    // IntegrityFailed leave the config exactly as it was, the same way the
+    // mode flip persists nothing (BuildDeviceRow, flip handler).
     async Task OfferThenRemember(string driver, Func<Task<InstallOutcome>> offer)
     {
         var outcome = await offer();
@@ -2020,9 +2031,9 @@ internal sealed class TrayApp : IDisposable
 
     // Offer* report their own outcome and explain their own failures
     // (DriverInstaller shows the message box itself), so nothing is toasted
-    // here for Cancelled/Failed/Unavailable - that would be a second dialog
-    // for one answer. The catch stays as the backstop for the guard refusals
-    // Plan*/Execute* still throw.
+    // here for Cancelled/Failed/Unavailable/IntegrityFailed - that would be a
+    // second dialog for one answer. The catch stays as the backstop for the
+    // guard refusals Plan*/Execute* still throw.
     void RunDriverAction(Func<InstallOutcome> offer)
     {
         try
