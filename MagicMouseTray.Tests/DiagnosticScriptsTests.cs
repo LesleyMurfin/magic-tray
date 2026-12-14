@@ -17,7 +17,6 @@ public class DiagnosticScriptsTests
         DiagnosticScripts.DiagnoseDriver,
         DiagnosticScripts.DiagnoseAndRecover,
         DiagnosticScripts.BtStackSnapshot,
-        DiagnosticScripts.DevMgrDump,
         DiagnosticScripts.HidReport,
     ];
 
@@ -107,7 +106,6 @@ public class DiagnosticScriptsTests
                 "diagnose-driver.ps1",
                 "diagnose-and-recover.ps1",
                 "mm-bt-stack-snapshot.ps1",
-                "mm-devmgr-dump.ps1",
                 "mm-hid-report.ps1",
             },
             MenuScriptNames);
@@ -171,14 +169,12 @@ public class DiagnosticScriptsTests
         Assert.Equal("Run diagnose-driver.ps1", DiagnosticScripts.DiagnoseDriverLabel);
         Assert.Equal("Run diagnose-and-recover.ps1", DiagnosticScripts.DiagnoseAndRecoverLabel);
         Assert.Equal("Run mm-bt-stack-snapshot.ps1", DiagnosticScripts.BtStackSnapshotLabel);
-        Assert.Equal("Run mm-devmgr-dump.ps1", DiagnosticScripts.DevMgrDumpLabel);
         Assert.Equal("Run mm-hid-report.ps1", DiagnosticScripts.HidReportLabel);
 
         Assert.DoesNotContain("PATH-A", DiagnosticScripts.CaptureStateLabel, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("PATH-A", DiagnosticScripts.DiagnoseDriverLabel, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("PATH-A", DiagnosticScripts.DiagnoseAndRecoverLabel, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("PATH-A", DiagnosticScripts.BtStackSnapshotLabel, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("PATH-A", DiagnosticScripts.DevMgrDumpLabel, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("PATH-A", DiagnosticScripts.HidReportLabel, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Show driver state", DiagnosticScripts.CaptureStateLabel, StringComparison.OrdinalIgnoreCase);
     }
