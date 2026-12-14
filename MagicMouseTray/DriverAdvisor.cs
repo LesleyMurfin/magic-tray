@@ -405,8 +405,21 @@ internal static class DriverAdvisor
 
     static readonly DriverOption[] KeyboardOptions = [KeyboardStockOption];
 
+    // The patched table says what is true NOW. Reusing the unpatched Why here
+    // would put "the percent reads only once that patch is applied" above a
+    // battery cell that already reads Works - the driver story is identical
+    // either way, so only the patch clause changes.
     static readonly DriverOption[] PatchedKeyboardOptions =
-        [KeyboardStockOption with { Battery = CapabilityExpectation.Works }];
+    [
+        KeyboardStockOption with
+        {
+            Battery = CapabilityExpectation.Works,
+            Why = "Windows' own keyboard driver is the only choice. There is no scroll "
+                + "driver for a keyboard, and battery percent comes from the one-time "
+                + "SDP cache patch rather than from any driver. That patch is applied "
+                + "to this keyboard, so the percent reads.",
+        },
+    ];
 
     // --- Magic Trackpad: one choice ----------------------------------------
     //
@@ -770,9 +783,14 @@ internal static class DriverAdvisor
         return [];
     }
 
-    internal static DriverOption? RecommendedFor(DeviceKind kind, string? pid)
+    // sdp is passed straight to OptionsFor: on a Magic Keyboard the recommended
+    // option is the same choice either way, but its Why is the patched or the
+    // unpatched sentence, and a caller rendering that Why beside rows built
+    // from the same patch state must get the matching one.
+    internal static DriverOption? RecommendedFor(
+        DeviceKind kind, string? pid, SdpPatchState? sdp = null)
     {
-        foreach (var o in OptionsFor(kind, pid))
+        foreach (var o in OptionsFor(kind, pid, sdp))
         {
             if (o.Recommended)
                 return o;
@@ -854,7 +872,7 @@ internal static class DriverAdvisor
         DeviceKind kind, string? pid, DriverStatus? status,
         StockDriverInfo? stock = null, SdpPatchState? sdp = null)
     {
-        var rec = RecommendedFor(kind, pid);
+        var rec = RecommendedFor(kind, pid, sdp);
         if (rec is null)
             return null;
 
@@ -866,7 +884,7 @@ internal static class DriverAdvisor
         if (StockDriverLine(kind, pid, stock, sdp) is string stockLine)
             return $"You are on the recommended driver for this device: {rec.Label}. {stockLine}";
 
-        var options = OptionsFor(kind, pid);
+        var options = OptionsFor(kind, pid, sdp);
         var currentId = CurrentOptionId(kind, pid, status);
 
         if (currentId is null)
