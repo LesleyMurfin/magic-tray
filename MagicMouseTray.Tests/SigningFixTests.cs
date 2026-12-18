@@ -243,7 +243,6 @@ public class SigningFixTests
                 SigningStep.Reboot,
             },
             plan.Steps);
-        Assert.Contains("finish the driver signing fix", plan.Prompt, StringComparison.Ordinal);
     }
 
     // ---- nothing to do ----------------------------------------------------
@@ -268,7 +267,7 @@ public class SigningFixTests
     // ---- the one confirmation --------------------------------------------
 
     [Fact]
-    public void EveryRunnableFixPromptPromisesTheRebootTheAdminPromptAndTheRevert()
+    public void EveryRunnableFixLeadsWithTheRestartAndNamesTheUndo()
     {
         foreach (var plan in ForwardPlans())
         {
@@ -278,20 +277,22 @@ public class SigningFixTests
             // The scroll wheel is why she is reading this at all.
             Assert.Contains("scroll wheel", plan.Prompt, StringComparison.Ordinal);
 
-            // The reboot. It is the irreversible part of saying yes, so it is
-            // shouted and it names the restart.
-            Assert.Contains("WILL RESTART", plan.Prompt, StringComparison.Ordinal);
-            Assert.Contains("Save your work", plan.Prompt, StringComparison.Ordinal);
-
-            // One UAC prompt, and the promise that nothing else will ask.
-            Assert.Contains("administrator", plan.Prompt, StringComparison.Ordinal);
-            Assert.Contains("ONCE", plan.Prompt, StringComparison.Ordinal);
-            Assert.Contains("will not ask you anything else", plan.Prompt, StringComparison.Ordinal);
+            Assert.StartsWith("THIS PC WILL RESTART AUTOMATICALLY", plan.Prompt,
+                StringComparison.Ordinal);
+            AssertInOrder(plan.Prompt, "Save your work", "WHAT YOU NEED TO DO",
+                "Windows administrator prompt", "WHAT HAPPENS NOW",
+                "manage-bde -protectors -disable", "WHAT THIS CHANGES ON THIS PC");
 
             // The exact revert, as commands, so it is undoable by hand from
             // this dialog alone and not only from the tray menu.
-            Assert.Contains("bcdedit /set testsigning off", plan.Prompt, StringComparison.Ordinal);
-            Assert.Contains("Enabled = 1", plan.Prompt, StringComparison.Ordinal);
+            if (plan.State == SigningFixState.NeedsFirmware)
+            {
+                Assert.Contains("undo can't turn it back on", plan.Prompt, StringComparison.Ordinal);
+            }
+            else
+            {
+                AssertInOrder(plan.Prompt, "TO UNDO", "bcdedit /set testsigning off", "Enabled = 1");
+            }
 
             // What Test Mode costs: the watermark and the unchecked drivers -
             // claimed only by a plan that actually turns Test Mode on. The
@@ -328,7 +329,8 @@ public class SigningFixTests
                 StringComparison.Ordinal);
             Assert.Contains("one restart", plan.Prompt, StringComparison.Ordinal);
             Assert.Contains("48-digit recovery key", plan.Prompt, StringComparison.Ordinal);
-            Assert.Contains("you will not need the key", plan.Prompt, StringComparison.Ordinal);
+            AssertInOrder(plan.Prompt, "avoids the 48-digit recovery key prompt",
+                "protection resumes on restart", "If suspension fails, the fix stops");
 
             // The failure path turns protection straight back on, and under
             // the no-silent-change rule a command this run may execute is a
@@ -348,9 +350,8 @@ public class SigningFixTests
     {
         var plan = SigningFix.BuildPlan(true, true, false, resuming: false);
 
-        Assert.Contains("LATER visit", plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("start this fix again from the Magic Tray menu first", plan.Prompt,
-            StringComparison.Ordinal);
+        AssertInOrder(plan.Prompt, "If you skip the BIOS change", "start this fix again",
+            "before trying later", "recovery-key prompt");
     }
 
     [Fact]
@@ -359,57 +360,44 @@ public class SigningFixTests
         var plan = SigningFix.BuildPlan(true, true, false, resuming: false);
 
         // The physics, in plain words: no API, no command, firmware only.
-        Assert.Contains("no program can do from inside Windows", plan.Prompt,
-            StringComparison.Ordinal);
-        Assert.Contains("The value is protected by Secure Boot policy", plan.Prompt,
-            StringComparison.Ordinal);
-        Assert.Contains("firmware (UEFI) setup screen", plan.Prompt, StringComparison.Ordinal);
-
-        // What the restart does, what she does there, and that the tray comes
-        // back for the rest.
-        Assert.Contains("THIS PC WILL RESTART IMMEDIATELY", plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("YOU: turn Secure Boot off", plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("When Windows is back", plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("finish the job", plan.Prompt, StringComparison.Ordinal);
+        Assert.Contains("Only BIOS can change Secure Boot", plan.Prompt, StringComparison.Ordinal);
+        Assert.Contains("BIOS (UEFI setup)", plan.Prompt, StringComparison.Ordinal);
 
         // And that it lowers boot security for as long as it stays off - the
         // same honesty SystemConfigChecker's Test Mode fact requires of the
         // fact row.
-        Assert.Contains("lowers this PC's boot security", plan.Prompt, StringComparison.Ordinal);
+        Assert.Contains("lowers boot security", plan.Prompt, StringComparison.Ordinal);
 
         // What this pass does NOT do. Its steps are the suspend and the trip:
         // Test Mode is never turned on here, so the watermark and the unchecked
         // drivers belong to the pass after the firmware screen, and the dialog
         // has to say that the tray comes back to ask before it changes them.
         Assert.DoesNotContain("watermark", plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("NOT changed on this pass", plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("asks you once more", plan.Prompt, StringComparison.Ordinal);
+        Assert.Contains("does not enable Test Mode or change Memory integrity", plan.Prompt,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("bcdedit /set testsigning on", plan.Prompt, StringComparison.Ordinal);
     }
 
-    // The one step Magic Tray cannot take, as an explicit line in the SAME
-    // numbered list as the steps it does take, tagged YOU rather than left in a
-    // paragraph underneath.
     [Fact]
-    public void TheFirmwarePromptNumbersTheUsersOwnStepAsAYouLine()
+    public void FirmwarePromptGivesTheUsersChecklistInRestartOrder()
     {
         var plan = SigningFix.BuildPlan(true, true, false, resuming: false);
 
         Assert.Equal(
             new[] { SigningStep.SuspendBitLocker, SigningStep.RebootToFirmware },
             plan.Steps);
-        Assert.Contains("1. Magic Tray: suspends BitLocker", plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("2. Magic Tray: restarts this PC into the firmware setup screen",
-            plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("3. YOU: turn Secure Boot off on that screen, then save and exit",
-            plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("4. YOU: answer Yes when Magic Tray asks to finish the job",
-            plan.Prompt, StringComparison.Ordinal);
-        Assert.DoesNotContain("5. ", plan.Prompt, StringComparison.Ordinal);
-
-        // And the toggle's usual home, so she is not hunting blind.
-        Assert.Contains("Security or the Boot menu", plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("Set Secure Boot to Disabled", plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("manufacturer", plan.Prompt, StringComparison.Ordinal);
+        AssertInOrder(plan.Prompt,
+            "Save your work", "does not enable Test Mode",
+            "BEFORE RESTART", "\n1. Click OK", "Yes once",
+            "Windows administrator prompt", "Cancel changes nothing",
+            "IN BIOS - AFTER RESTART", "\n2. Find Secure Boot", "Security or Boot", "menus vary",
+            "MSI AM4 example", "F7", "Settings > Advanced > Windows OS Configuration > Secure Boot",
+            "\n3. Set Secure Boot to Disabled", "Save & Exit", "F10",
+            "No picture", "can't find the setting", "Don't change settings blindly",
+            "Exit Without Saving",
+            "BACK IN WINDOWS", "\n4. Sign in.", "Open Magic Tray",
+            "\n5.", "click Yes", "second confirmation", "Yes on the new administrator prompt",
+            "restart normally", "WHAT HAPPENS NOW");
     }
 
     // The firmware trip ends in a restart this process does not survive, and
@@ -423,15 +411,8 @@ public class SigningFixTests
     {
         var firmware = SigningFix.BuildPlan(true, true, false, resuming: false);
 
-        Assert.Contains("one-time Windows startup entry", firmware.Prompt,
-            StringComparison.Ordinal);
-        Assert.Contains("start itself once", firmware.Prompt, StringComparison.Ordinal);
-        // Self-deleting, and not the user's own setting - both are promises
-        // SigningResumeStartup keeps, so both are in the words she agrees to.
-        Assert.Contains("Windows deletes that entry as it runs it", firmware.Prompt,
-            StringComparison.Ordinal);
-        Assert.Contains("does not change your \"Start with Windows\" setting", firmware.Prompt,
-            StringComparison.Ordinal);
+        AssertInOrder(firmware.Prompt, "one-time Windows startup entry", "relaunches Magic Tray",
+            "Windows removes it", "\"Start with Windows\" is unchanged");
 
         // And nowhere else: every other plan's restart finishes the sequence,
         // so a tray that started itself afterwards would be a startup entry
@@ -445,51 +426,55 @@ public class SigningFixTests
         }
     }
 
-    [Fact]
-    public void TheReadyPromptDoesNotSendAnyoneToFirmware()
+    [Theory]
+    [InlineData(false, "Click OK", "Cancel changes nothing")]
+    [InlineData(true, "Click Yes", "No stops here")]
+    public void ReadyPromptUsesTheActiveButtonsAndExplainsTheNormalRestart(
+        bool resuming, string accept, string decline)
     {
-        var plan = SigningFix.BuildPlan(false, true, false, resuming: false);
+        var plan = SigningFix.BuildPlan(false, true, false, resuming);
 
-        Assert.Contains("bcdedit /set testsigning on", plan.Prompt, StringComparison.Ordinal);
-        Assert.DoesNotContain("firmware", plan.Prompt, StringComparison.Ordinal);
-        Assert.DoesNotContain("Secure Boot", plan.Prompt, StringComparison.Ordinal);
-        Assert.DoesNotContain("YOU: ", plan.Prompt, StringComparison.Ordinal);
+        AssertInOrder(plan.Prompt,
+            "Save your work", "\n1. " + accept, "\n2. Click Yes once",
+            "Windows administrator prompt", "\n3.", "restart normally",
+            "do not need to enter BIOS", "\n4. When Windows is back", "\"Test Mode\" watermark",
+            "WHAT HAPPENS NOW", "bcdedit /set testsigning on", decline);
+        Assert.DoesNotContain("Save & Exit", plan.Prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain(resuming ? "Click OK" : "Click Yes below", plan.Prompt,
+            StringComparison.Ordinal);
     }
 
-    // The owner's complaint about the first version of this text was that the
-    // two things that matter - what the app does, and what SHE has to do - were
-    // buried in prose. The skeleton is the answer, so it is pinned here with
-    // the numbering: headings she can scan for, and a numbered list where every
-    // line Magic Tray takes says so.
+    static void AssertInOrder(string text, params string[] phrases)
+    {
+        int start = 0;
+        foreach (string phrase in phrases)
+        {
+            int index = text.IndexOf(phrase, start, StringComparison.Ordinal);
+            Assert.True(index >= 0, $"Expected '{phrase}' after character {start} in:\n{text}");
+            start = index + phrase.Length;
+        }
+    }
+
     [Fact]
     public void ThePromptNumbersExactlyTheStepsThisPcWillTake()
     {
         foreach (var plan in AllPlans())
         {
-            if (plan.Steps.Count > 0)
-            {
-                Assert.Contains("WHAT HAPPENS NOW\n", plan.Prompt, StringComparison.Ordinal);
-                Assert.Contains("WHAT YOU NEED TO DO\n", plan.Prompt, StringComparison.Ordinal);
-                Assert.Contains("BEFORE YOU SAY YES\n", plan.Prompt, StringComparison.Ordinal);
-                Assert.Contains(
-                    "WHAT THIS CHANGES ON THIS PC\n", plan.Prompt, StringComparison.Ordinal);
-            }
+            if (plan.Steps.Count == 0)
+                continue;
 
-            // Every numbered step the app takes is tagged with its actor.
-            for (int i = 1; i <= plan.Steps.Count; i++)
-                Assert.Contains($"{i}. Magic Tray: ", plan.Prompt, StringComparison.Ordinal);
+            const string appDetailsHeading = "WHAT HAPPENS NOW\n";
+            AssertInOrder(plan.Prompt, "WHAT YOU NEED TO DO", appDetailsHeading,
+                "WHAT THIS CHANGES ON THIS PC");
 
-            // No step the plan does not contain: a numbered line one past the
-            // end would mean the dialog describes work that will not happen.
-            // The firmware branch is the one exception and it is deliberate:
-            // the numbers past its own steps are the USER's steps, tagged as
-            // hers, because the trip is only worth anything if she flips the
-            // setting at the end of it.
-            var past = $"{plan.Steps.Count + 1}. ";
-            if (plan.Steps.Contains(SigningStep.RebootToFirmware))
-                Assert.Contains(past + "YOU: ", plan.Prompt, StringComparison.Ordinal);
-            else
-                Assert.DoesNotContain(past, plan.Prompt, StringComparison.Ordinal);
+            // The user's checklist is separate from the app's planned steps.
+            int start = plan.Prompt.IndexOf(appDetailsHeading, StringComparison.Ordinal)
+                + appDetailsHeading.Length;
+            int end = plan.Prompt.IndexOf("\n\n", start, StringComparison.Ordinal);
+            var appSteps = plan.Prompt[start..end].Split('\n');
+            Assert.Equal(plan.Steps.Count, appSteps.Length);
+            for (int i = 0; i < appSteps.Length; i++)
+                Assert.StartsWith($"{i + 1}. Magic Tray: ", appSteps[i], StringComparison.Ordinal);
         }
     }
 
@@ -622,10 +607,11 @@ public class SigningFixTests
                 SigningStep.Reboot,
             },
             plan.Steps);
-        Assert.Contains("bcdedit /set testsigning off", plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("WILL RESTART", plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("administrator", plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("ONCE", plan.Prompt, StringComparison.Ordinal);
+        AssertInOrder(plan.Prompt,
+            "WILL RESTART AUTOMATICALLY", "Save your work", "\n1. Click OK",
+            "\n2. Click Yes once", "Windows administrator prompt", "\n3.",
+            "restart normally", "WHAT HAPPENS NOW", "bcdedit /set testsigning off",
+            "Cancel changes nothing");
 
         // The undo has to be honest about its own cost: scroll stops if this
         // mouse was relying on a self-signed driver.
@@ -803,13 +789,10 @@ public class SigningFixTests
             testSigningOn: true, hvciOn: false, priorHvci: SystemConfigChecker.HvciState.On,
             sentToFirmware: true);
 
-        Assert.Contains(SigningFix.SecureBootNotRestored, afterFirmware.Prompt,
-            StringComparison.Ordinal);
+        AssertInOrder(afterFirmware.Prompt, "Let the PC restart normally",
+            "open BIOS in a separate restart", "BitLocker suspension won't cover",
+            "have your recovery key ready");
         Assert.DoesNotContain("This puts this PC back the way it was", afterFirmware.Prompt,
-            StringComparison.Ordinal);
-        // No claim about the current value: this app recorded that it sent the
-        // user to that screen, never what she did when she got there.
-        Assert.Contains("does not know whether it is on or off", afterFirmware.Prompt,
             StringComparison.Ordinal);
 
         // No record of a firmware trip, nothing to say: this app never reached

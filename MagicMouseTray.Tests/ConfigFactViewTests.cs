@@ -296,7 +296,7 @@ public class ConfigFactViewTests
     }
 
     [Fact]
-    public void SecureBootOnTakesTheFirmwareRoute_AndTheTrayNeverClaimsItCanChangeIt()
+    public void SecureBootOnLetsTheTrayOfferTheFirmwarePlan()
     {
         // The reference PC as measured: Secure Boot on, HVCI on, test signing
         // off. Secure Boot is firmware and bcdedit is refused while it is on,
@@ -310,36 +310,7 @@ public class ConfigFactViewTests
         Assert.Contains(SigningStep.RebootToFirmware, plan.Steps);
         Assert.True(ConfigFactView.SigningFixOffersRun(plan));
 
-        // Everything the user needs for the firmware screen is in the ONE
-        // confirmation she reads before she agrees. There is no dialog after
-        // the restart has been accepted: it would have the seconds Windows
-        // takes to tear the session down to be read.
-        Assert.Contains("Set Secure Boot to Disabled", plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("Security or the Boot menu", plan.Prompt, StringComparison.Ordinal);
-        Assert.Contains("no program can do from inside Windows", plan.Prompt,
-            StringComparison.Ordinal);
         AssertAscii(plan.Prompt, allowNewline: true);
-    }
-
-    [Fact]
-    public void ResumePromptCarriesThePlannersOwnPromptAndBothAnswers()
-    {
-        // The resumed fix gets ONE dialog, so the planner's prompt has to be
-        // inside it verbatim: wrapping it is allowed, replacing its content is
-        // consent to something the dialog never named.
-        var plan = Plan(
-            SigningFixState.Ready, SigningStep.DisableHvci, SigningStep.EnableTestSigning,
-            SigningStep.Reboot);
-        var text = ConfigFactView.SigningFixResumeText(plan);
-
-        Assert.Contains(plan.Prompt, text, StringComparison.Ordinal);
-        Assert.Contains("Finish it now?", text, StringComparison.Ordinal);
-        // What is left, and what she has to answer, before the plan body.
-        Assert.Contains("WHAT IS LEFT", text, StringComparison.Ordinal);
-        Assert.Contains("Answer Yes to run it now", text, StringComparison.Ordinal);
-        Assert.Contains("Yes runs the rest", text, StringComparison.Ordinal);
-        Assert.Contains("No drops the fix and changes nothing", text, StringComparison.Ordinal);
-        AssertAscii(text, allowNewline: true);
     }
 
     [Fact]
@@ -403,9 +374,13 @@ public class ConfigFactViewTests
             {
                 var plan = new SigningFixPlan(state, steps, "Prompt body.", "A reason.");
                 AssertAscii(ConfigFactView.SigningFixBlockedText(plan), allowNewline: true);
-                AssertAscii(ConfigFactView.SigningFixResumeText(plan), allowNewline: true);
             }
         }
+
+        AssertAscii(SigningFix.BuildPlan(false, true, false, resuming: false).Prompt,
+            allowNewline: true);
+        AssertAscii(SigningFix.BuildPlan(false, true, false, resuming: true).Prompt,
+            allowNewline: true);
 
         // The undo's own confirmation, over every record the undo can be
         // given: it is the only thing this leg shows the user.

@@ -2,6 +2,8 @@
 
 Hardware on a Windows 10/11 PC with Magic Tray running. Record tray version (footer), Windows build, and `diagnose-and-recover.ps1` output after any failure.
 
+For tests that need a test-signed driver, see the [maintainer Test Mode runbook](TEST-MODE.md).
+
 Catalog PIDs: v1 `030D`, v3 `0323`. Skip rows for a mouse that is not present.
 
 ## A. Magic Mouse v3 (USB-C, `0323`)

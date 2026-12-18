@@ -26,6 +26,7 @@ Disallow: /DESIGN-
 Disallow: /DRIVER-MATRIX.md
 Disallow: /ENABLE-DISABLE.md
 Disallow: /TEST-PLAN.md
+Disallow: /TEST-MODE.md
 Disallow: /SEARCH.md
 Disallow: /TESTED.md
 Disallow: /ALERTS.md
