@@ -29,7 +29,7 @@ internal sealed class AdaptivePoller : IDisposable
     // Per-device read budget. A synchronous HID IOCTL (HidD_GetFeature / HidD_GetInputReport)
     // can block indefinitely on a wedged device, and before this guard one stuck device froze
     // the whole poll loop so POLL_SCHEDULED never fired and no battery ever reached the tray.
-    static readonly TimeSpan DeviceReadTimeout = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan DeviceReadTimeout = TimeSpan.FromSeconds(5);
     // Cheap HID name-set probe while waiting a long battery interval (24h when
     // pct is above the attention floor). Pairing 030D during that wait must not
     // wait until the next battery cycle to appear.
@@ -48,25 +48,73 @@ internal sealed class AdaptivePoller : IDisposable
         BatteryChannelMemory.Attach(config);
     }
 
+    // One device read as this loop sees it: what it answered, and whether anything was actually
+    // measured. The second half is not derivable from the first - -1 is both "the mouse answered
+    // nothing" and "no read ever completed" - and the collapse below is the one consumer that
+    // must not confuse them.
+    internal readonly record struct GuardedReading(int Pct, bool Measured);
+
     // Reads one device's battery with a hard timeout and exception guard so a single slow or
     // throwing device can't stall the poll loop. On timeout/throw the device is logged (so the
     // culprit is identifiable) and treated as unreadable (-1), matching the disconnected sentinel.
-    static int ReadBatteryGuarded(IBatteryDevice device, TimeSpan timeout)
+    //
+    // This guard is the OUTER one. MouseBatteryDevice bounds its own candidate walk at
+    // MouseBatteryDevice.WalkBudget plus one MouseBatteryDevice.CandidateReadBudget overrun
+    // (4.5 s), deliberately under this timeout, so a mouse returns its measured sentinel here
+    // rather than being abandoned a second time; the timeout below still covers the keyboard and
+    // Logitech read paths, which have no walk of their own.
+    static GuardedReading ReadBatteryGuarded(IBatteryDevice device, TimeSpan timeout)
     {
         try
         {
             var read = Task.Run(device.GetBatteryPercent);
             if (read.Wait(timeout))
-                return read.Result;
+                // A mouse read that abandoned every one of its candidates measured nothing, and
+                // says so. Every other device measured whatever it returned.
+                return new GuardedReading(
+                    read.Result,
+                    device is not MouseBatteryDevice mouse || !mouse.LastReadMeasuredNothing);
 
             Logger.Log($"POLL_DEVICE_TIMEOUT device={device.DeviceName} after={timeout} (read abandoned, treated as -1)");
-            return -1;
+            return new GuardedReading(-1, false);
         }
         catch (Exception ex)
         {
             Logger.Log($"POLL_DEVICE_ERROR device={device.DeviceName} err={ex.GetBaseException().Message}");
-            return -1;
+            return new GuardedReading(-1, false);
         }
+    }
+
+    // Consecutive -1 ticks before a device is reported as -3, "battery unavailable".
+    internal const int EscalationFailures = 3;
+
+    // Updates a device's failure streak and returns the sentinel to publish.
+    //
+    // The rule that is new here is the `measured` one. -3 renders as "Battery unavailable
+    // (Windows sends no report)" (DeviceCapability.cs:55, :246), which is a claim about what
+    // Windows did - and a tick whose every candidate read was abandoned at its budget, or never
+    // launched because an earlier one is still parked inside HID, measured nothing at all. Three
+    // of those in a row used to produce that claim out of three non-observations. So an
+    // unmeasured tick neither advances the streak nor resets it: it is not a failure and it is
+    // not a success, and -1 ("No reading") is the most the tray may say about it.
+    //
+    // Everything else is unchanged: only -1 counts, so a -2 still resets the streak, and the
+    // count still keys on DeviceName. BatteryChannelMemory's own three-strike forget is a
+    // different test on different evidence - do not reason about one from the other.
+    internal static int CollapseFailures(
+        Dictionary<string, int> failures, string name, int pct, bool measured)
+    {
+        if (pct != -1)
+        {
+            failures[name] = 0;
+            return pct;
+        }
+        if (!measured)
+            return -1;
+
+        failures.TryGetValue(name, out int fails);
+        failures[name] = ++fails;
+        return fails >= EscalationFailures ? -3 : -1;
     }
 
     // Ranks a battery reading when collapsing a device's multiple HID collections to one:
@@ -194,13 +242,17 @@ internal sealed class AdaptivePoller : IDisposable
                         // never carries a probe: every -1 return in
                         // MouseBatteryDevice is upstream of its CaptureProbe.
                         BatteryProbe? bestProbe = null;
+                        // Whether ANY device in this group measured anything this tick. A group
+                        // that measured nothing cannot have its -1 collapsed to -3.
+                        bool measured = false;
                         foreach (var device in group)
                         {
-                            int pct = ReadBatteryGuarded(device, DeviceReadTimeout);
-                            if (ReadingRank(pct) <= ReadingRank(best))
+                            var reading = ReadBatteryGuarded(device, DeviceReadTimeout);
+                            measured |= reading.Measured;
+                            if (ReadingRank(reading.Pct) <= ReadingRank(best))
                                 continue;
 
-                            best = pct;
+                            best = reading.Pct;
                             bestProbe = (device as MouseBatteryDevice)?.LastProbe;
                         }
 
@@ -211,16 +263,12 @@ internal sealed class AdaptivePoller : IDisposable
                         if (bestProbe is not null)
                             DeviceDiagReader.PublishBatteryProbe(pid, bestProbe);
 
-                        if (best == -1)
+                        if (best == -1 && !measured)
                         {
-                            _consecutiveFailures.TryGetValue(group.Key, out int fails);
-                            _consecutiveFailures[group.Key] = ++fails;
-                            if (fails >= 3) best = -3;
+                            _consecutiveFailures.TryGetValue(group.Key, out int held);
+                            Logger.Log($"POLL_UNMEASURED device={group.Key} fails_held={held} (every read was abandoned or already in flight; nothing measured, so nothing counted toward battery-unavailable)");
                         }
-                        else
-                        {
-                            _consecutiveFailures[group.Key] = 0;
-                        }
+                        best = CollapseFailures(_consecutiveFailures, group.Key, best, measured);
 
                         BatteryChanged?.Invoke(best, group.Key, kind, pid);
 

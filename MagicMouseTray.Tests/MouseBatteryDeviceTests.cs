@@ -198,8 +198,13 @@ public class MouseBatteryDeviceTests
 
     // Regression: the phantom USB col02 also passes the col02 battery gate, so the tray
     // listed Magic Mouse 2024 twice and read a false 0% off the dead cable interface.
+    //
+    // One device still leaves discovery and Bluetooth is still what it reads first. The phantom
+    // is now ranked behind it rather than dropped, and the false 0% cannot come back from there:
+    // a phantom answers [90 xx 00], ParseRid90Percent rejects a zero percent byte, so the most
+    // it can ever contribute is -2 - which loses to any real percentage the Bluetooth side has.
     [Fact]
-    public void Discover_0323_PhantomUsbCol02_IsSuppressed_BluetoothWins()
+    public void Discover_0323_PhantomUsbCol02_IsRankedBehindBluetooth()
     {
         var paths = new[]
         {
@@ -211,7 +216,9 @@ public class MouseBatteryDeviceTests
         Assert.Equal("Magic Mouse 2024", found[0].DeviceName);
         Assert.Equal(DeviceKind.MagicMouseV3, found[0].Kind);
         Assert.Equal("0323", found[0].Pid);
-        Assert.Equal(Bt0323Col02, Assert.IsType<MouseBatteryDevice>(found[0]).DevicePath);
+        var mouse = Assert.IsType<MouseBatteryDevice>(found[0]);
+        Assert.Equal(Bt0323Col02, mouse.DevicePath);
+        Assert.Equal(new[] { Bt0323Col02, Phantom0323Col02 }, mouse.CandidatePaths);
     }
 
     // Enumeration order must not decide the winner.
@@ -287,16 +294,23 @@ public class MouseBatteryDeviceTests
         Assert.Equal(new[] { Bt0269Col01, Bt0269Col02 }, mouse.CandidatePaths);
     }
 
-    // Candidates are the live device's own collections, never resurrected charge-cable
-    // phantoms: USB still loses to Bluetooth for the same PID, and the dropped USB path
-    // does not come back as a candidate.
+    // A USB interface of a mouse that also has Bluetooth is RANKED, not dropped. Bluetooth keeps
+    // every one of the leading slots - so a live Bluetooth mouse still costs exactly one read -
+    // and the USB path goes last, where the walk reaches it only if nothing in front of it
+    // answered. Dropping it was right while discovery emitted one readable interface per PID;
+    // it stopped being right when a mouse started carrying all of its collections, and the cost
+    // of keeping it is bounded by the walk budget.
+    //
+    // Enumeration order must not change the ranking, which is why the USB path leads the input.
     [Fact]
-    public void Discover_V2_UsbPhantom_IsNotKeptAsCandidate()
+    public void Discover_V2_UsbIsRankedLast_NotDropped()
     {
         var found = DeviceRegistry.DiscoverFromPaths([Usb0269Col02, Bt0269Col01, Bt0269Col02]);
         Assert.Single(found);
         var mouse = Assert.IsType<MouseBatteryDevice>(found[0]);
-        Assert.Equal(new[] { Bt0269Col01, Bt0269Col02 }, mouse.CandidatePaths);
+        Assert.Equal(new[] { Bt0269Col01, Bt0269Col02, Usb0269Col02 }, mouse.CandidatePaths);
+        // The device still READS Bluetooth first: DevicePath is the preferred candidate.
+        Assert.Equal(Bt0269Col01, mouse.DevicePath);
     }
 
     // A genuinely cabled mouse has no Bluetooth interface and must still be discovered.
@@ -858,5 +872,478 @@ public class MouseBatteryDeviceTests
         // evidence of a restart already in progress.
         Assert.True(MouseBatteryDevice.ZeroReportFact(ioctlSucceeded: true, [0x90, 0x00, 0x00]));
         Assert.Null(MouseBatteryDevice.ZeroReportFact(ioctlSucceeded: false, [0x90, 0x00, 0x00]));
+    }
+
+    // ---- The bounded candidate walk -------------------------------------------------------
+    //
+    // Every test below drives the real GetBatteryPercent through ReadCandidateHook, which
+    // intercepts one frame above the native call - so a hook that never returns is exactly what a
+    // wedged HID interface is to this code, and the budget, the rotation and the backoff are all
+    // exercised without hardware.
+    //
+    // Three rules they all follow. The hook is [ThreadStatic] and static, so every one of them
+    // clears it in a finally. Every blocked hook is released in that same finally, or the suite
+    // would leak a parked read thread per test for the rest of the run. And no two tests
+    // share a PID or a path: the in-flight registry, the wedge backoff and the rotation are all
+    // process-wide stores keyed by one or the other, for the same reason BatteryChannelMemory is
+    // (DeviceRegistry.Discover rebuilds every device object on every poll).
+    //
+    // The budgets come in as parameters. At the shipped 1.5 s / 3 s the wedge test alone would
+    // hold `Build and test` for most of a minute.
+    static readonly TimeSpan NoAbandon = TimeSpan.FromSeconds(30);
+
+    static string WalkPath(string pid, string col, string tag) =>
+        $@"\\?\hid#{{00001124-0000-1000-8000-00805f9b34fb}}_vid&0001004c_pid&{pid}&{col}#a&{tag}&0&0001";
+
+    static MouseBatteryDevice Mouse(params string[] candidates) =>
+        new(candidates, "Magic Mouse v2", DeviceKind.MagicMouseV2);
+
+    // A candidate that never answers must not stop the walk, and the sentinel that leaves the
+    // walk must be one a device actually said. Without the per-read budget the first candidate
+    // holds the whole poll forever and the second is never reached at all.
+    [Fact]
+    public void AbandonedCandidate_DoesNotStopTheWalk_AndTheMeasuredSentinelSurvives()
+    {
+        string wedged = WalkPath("0b01", "col01", "walk1");
+        string answers = WalkPath("0b01", "col02", "walk1");
+        var release = new ManualResetEventSlim(false);
+        var seen = new List<string>();
+        try
+        {
+            MouseBatteryDevice.ReadCandidateHook = (path, _) =>
+            {
+                lock (seen) seen.Add(path);
+                if (!path.Equals(wedged, StringComparison.OrdinalIgnoreCase)) return -2;
+                // A read that outlives its budget and then answers. The percentage it finally
+                // produces belongs to nobody: it was abandoned, and a late answer is not this
+                // tick's reading.
+                release.Wait();
+                return 55;
+            };
+
+            var mouse = Mouse(wedged, answers);
+            int pct = mouse.GetBatteryPercent(
+                perRead: TimeSpan.FromMilliseconds(80), walkBudget: TimeSpan.FromMilliseconds(400));
+
+            // -2 is what the SECOND candidate said. The abandoned read contributed no sentinel
+            // of its own - it is not a -2 ("answered but sent nothing usable") and it did not
+            // win the walk with 55 either.
+            Assert.Equal(-2, pct);
+            Assert.False(mouse.LastReadMeasuredNothing);
+            lock (seen) Assert.Equal(new[] { wedged, answers }, seen);
+            // And the first candidate's read is still parked: nothing may relaunch it.
+            Assert.True(InFlightBatteryReads.IsPending(wedged));
+        }
+        finally
+        {
+            MouseBatteryDevice.ReadCandidateHook = null;
+            release.Set();
+        }
+    }
+
+    // The other half of "an abandoned read is not evidence": it must not outrank a real -1
+    // either. A measured -1 is the walk's answer here, not the -2 an abandoned read would
+    // produce if it were treated as "the device answered unusably".
+    [Fact]
+    public void AbandonedCandidate_IsNotRankedAboveAMeasuredMinusOne()
+    {
+        string wedged = WalkPath("0b02", "col01", "walk2");
+        string answers = WalkPath("0b02", "col02", "walk2");
+        var release = new ManualResetEventSlim(false);
+        try
+        {
+            MouseBatteryDevice.ReadCandidateHook = (path, _) =>
+            {
+                if (path.Equals(wedged, StringComparison.OrdinalIgnoreCase)) { release.Wait(); return -1; }
+                return -1;
+            };
+
+            var mouse = Mouse(wedged, answers);
+            Assert.Equal(-1, mouse.GetBatteryPercent(
+                perRead: TimeSpan.FromMilliseconds(80), walkBudget: TimeSpan.FromMilliseconds(400)));
+            Assert.False(mouse.LastReadMeasuredNothing);
+        }
+        finally
+        {
+            MouseBatteryDevice.ReadCandidateHook = null;
+            release.Set();
+        }
+    }
+
+    // A walk where nothing is measured at all says so, so the poller can keep it out of the
+    // three-strike collapse to -3 ("Battery unavailable (Windows sends no report)").
+    [Fact]
+    public void AWalkThatMeasuredNothing_SaysSo()
+    {
+        string wedged = WalkPath("0b03", "col02", "walk3");
+        var release = new ManualResetEventSlim(false);
+        try
+        {
+            MouseBatteryDevice.ReadCandidateHook = (_, _) => { release.Wait(); return 70; };
+
+            var mouse = Mouse(wedged);
+            Assert.Equal(-1, mouse.GetBatteryPercent(
+                perRead: TimeSpan.FromMilliseconds(80), walkBudget: TimeSpan.FromMilliseconds(400)));
+            Assert.True(mouse.LastReadMeasuredNothing);
+        }
+        finally
+        {
+            MouseBatteryDevice.ReadCandidateHook = null;
+            release.Set();
+        }
+    }
+
+    // The group budget. Every candidate here ANSWERS - nothing is wedged - so the per-read
+    // budget cannot stop anything: without a whole-walk budget this reads all three and charges
+    // one poll tick for the lot. The first read alone outlasts the budget, so the check before
+    // the second launch is what ends the walk, and the sentinel returned is the one that
+    // candidate actually produced.
+    [Fact]
+    public void WalkBudget_CutsAWalkOfSlowButAnsweringCandidates()
+    {
+        string first = WalkPath("0b04", "col01", "walk4");
+        string second = WalkPath("0b04", "col02", "walk4");
+        string third = WalkPath("0b04", "col03", "walk4");
+        var seen = new List<string>();
+        var never = new ManualResetEventSlim(false);
+        try
+        {
+            MouseBatteryDevice.ReadCandidateHook = (path, _) =>
+            {
+                lock (seen) seen.Add(path);
+                // A deterministic 300 ms of work: a bounded wait on an event nobody sets, so the
+                // read always takes at least this long and never depends on another thread.
+                never.Wait(TimeSpan.FromMilliseconds(300));
+                return -2;
+            };
+
+            var mouse = Mouse(first, second, third);
+            int pct = mouse.GetBatteryPercent(
+                perRead: NoAbandon, walkBudget: TimeSpan.FromMilliseconds(200));
+
+            Assert.Equal(-2, pct);
+            Assert.False(mouse.LastReadMeasuredNothing);
+            lock (seen) Assert.Equal(new[] { first }, seen);
+        }
+        finally
+        {
+            MouseBatteryDevice.ReadCandidateHook = null;
+        }
+    }
+
+    // The order a walk visits candidates in, as arithmetic: the preferred candidate first - the
+    // common case must stay one read - and the rest rotated so a budget cut does not fall in the
+    // same place forever.
+    [Fact]
+    public void CandidateAt_KeepsThePreferredFirst_AndRotatesTheRest()
+    {
+        // Three candidates, preferred = 0. The non-preferred pair rotates; 0 never moves.
+        Assert.Equal(new[] { 0, 1, 2 }, Order(count: 3, preferred: 0, offset: 0));
+        Assert.Equal(new[] { 0, 2, 1 }, Order(count: 3, preferred: 0, offset: 1));
+        Assert.Equal(new[] { 0, 1, 2 }, Order(count: 3, preferred: 0, offset: 2));
+
+        // Preferred in the middle: the walk still starts there and the other two rotate behind it.
+        Assert.Equal(new[] { 1, 0, 2 }, Order(count: 3, preferred: 1, offset: 0));
+        Assert.Equal(new[] { 1, 2, 0 }, Order(count: 3, preferred: 1, offset: 1));
+
+        // One candidate: nothing to rotate, and no division by a zero-length tail.
+        Assert.Equal(new[] { 0 }, Order(count: 1, preferred: 0, offset: 3));
+
+        // Every order is a permutation - a rotation that dropped or doubled a candidate would be
+        // a walk that never reads one of them.
+        for (int offset = 0; offset < 8; offset++)
+            Assert.Equal(new[] { 0, 1, 2, 3 }, Order(count: 4, preferred: 2, offset: offset).OrderBy(i => i));
+    }
+
+    static int[] Order(int count, int preferred, int offset)
+    {
+        var order = new int[count];
+        for (int n = 0; n < count; n++)
+            order[n] = MouseBatteryDevice.CandidateAt(n, count, preferred, offset);
+        return order;
+    }
+
+    // The starvation this rotation exists for: a walk that is cut at the same place every poll
+    // never reads its tail again. With C candidates the bound BatteryWalkMemory states is that
+    // every candidate is examined at least once every C-1 polls - here C=4, so three polls must
+    // between them reach all four. Pin it against the walk itself, not just the arithmetic:
+    // without the rotation these three polls read the same prefix three times.
+    [Fact]
+    public void Rotation_ReachesEveryCandidate_WithinTheStatedBound()
+    {
+        var paths = new[]
+        {
+            WalkPath("0b05", "col01", "walk5"),
+            WalkPath("0b05", "col02", "walk5"),
+            WalkPath("0b05", "col03", "walk5"),
+            WalkPath("0b05", "col04", "walk5"),
+        };
+        var never = new ManualResetEventSlim(false);
+        var reached = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            MouseBatteryDevice.ReadCandidateHook = (path, _) =>
+            {
+                lock (reached) reached.Add(path);
+                never.Wait(TimeSpan.FromMilliseconds(100));
+                return -1;
+            };
+
+            // C-1 = 3 polls. A fresh instance each time, because DeviceRegistry.Discover rebuilds
+            // them - which is exactly why the rotation cannot live in an instance field.
+            //
+            // The budgets keep production's 2:1 ratio, which is what makes the bound hold however
+            // slow the machine is: the first launch is unconditional and the second is checked at
+            // an elapsed time of at most one per-read budget, so every poll reaches the rotated
+            // second slot - candidate 1, then 2, then 3 - whatever happens after it.
+            for (int poll = 0; poll < 3; poll++)
+                Assert.Equal(-1, Mouse(paths).GetBatteryPercent(
+                    perRead: TimeSpan.FromMilliseconds(125), walkBudget: TimeSpan.FromMilliseconds(250)));
+
+            lock (reached) Assert.Equal(paths.OrderBy(p => p), reached.OrderBy(p => p));
+        }
+        finally
+        {
+            MouseBatteryDevice.ReadCandidateHook = null;
+        }
+    }
+
+    // A wedged interface must not cost the budget on every poll. The first abandon arms a
+    // one-poll backoff, so the next poll skips the path entirely - and the poll after that reads
+    // it again, because this is a backoff and not a blacklist: a wedged interface is routinely
+    // one that was merely asleep.
+    [Fact]
+    public void WedgedPath_IsSkippedOnTheNextPoll_AndRetriedAfterIt()
+    {
+        string wedged = WalkPath("0b06", "col01", "walk6");
+        string other = WalkPath("0b06", "col02", "walk6");
+        var release = new ManualResetEventSlim(false);
+        var seen = new List<string>();
+        try
+        {
+            MouseBatteryDevice.ReadCandidateHook = (path, _) =>
+            {
+                lock (seen) seen.Add(path);
+                if (path.Equals(wedged, StringComparison.OrdinalIgnoreCase)) release.Wait();
+                return -1;
+            };
+
+            var budget = TimeSpan.FromMilliseconds(80);
+            var walk = TimeSpan.FromMilliseconds(400);
+
+            // Poll 1: the wedged path is read and abandoned, the other one is still reached.
+            Assert.Equal(-1, Mouse(wedged, other).GetBatteryPercent(budget, walk));
+            lock (seen) Assert.Equal(new[] { wedged, other }, seen);
+
+            // The parked native call finally returns, so the in-flight registry is no longer what
+            // keeps the path from being relaunched. Only the backoff is - which is the whole
+            // point of the next two polls. Waited for rather than assumed: the reap is what
+            // clears the entry, and a test that raced it would be measuring the wrong guard.
+            release.Set();
+            Assert.True(
+                SpinWait.SpinUntil(() => !InFlightBatteryReads.IsPending(wedged), TimeSpan.FromSeconds(10)),
+                "the abandoned read never completed");
+            lock (seen) seen.Clear();
+
+            // Poll 2: skipped. Nothing was launched for it at all.
+            Assert.Equal(-1, Mouse(wedged, other).GetBatteryPercent(budget, walk));
+            lock (seen) Assert.Equal(new[] { other }, seen);
+
+            lock (seen) seen.Clear();
+
+            // Poll 3: the backoff has elapsed and the interface is tried again.
+            Assert.Equal(-1, Mouse(wedged, other).GetBatteryPercent(budget, walk));
+            lock (seen) Assert.Contains(wedged, seen);
+        }
+        finally
+        {
+            MouseBatteryDevice.ReadCandidateHook = null;
+            release.Set();
+        }
+    }
+
+    // The backoff ladder and its ceiling, where they are arithmetic rather than timing: 1, 2, 4,
+    // then BackoffCeilingPolls for as long as the path stays wedged. The ceiling is what makes
+    // "always retried eventually" true - an unbounded doubling would blacklist the interface
+    // after a few hours - and the reset on an answer is what keeps an interface that times out
+    // once a month from accumulating its way to a skip while it is working.
+    [Fact]
+    public void WedgeBackoff_DoublesToTheCeiling_AndAnAnswerResetsIt()
+    {
+        const string pid = "0b07";
+        string path = WalkPath(pid, "col01", "walk7");
+        var live = new[] { path };
+
+        WedgeTracker.BeginPoll(pid, live);
+        WedgeTracker.RecordAbandoned(pid, path);
+        // Armed immediately, so the rest of THIS walk cannot relaunch the path either.
+        Assert.True(WedgeTracker.ShouldSkip(path));
+
+        // One abandon buys one skipped poll.
+        WedgeTracker.BeginPoll(pid, live);
+        Assert.True(WedgeTracker.ShouldSkip(path));
+        WedgeTracker.BeginPoll(pid, live);
+        Assert.False(WedgeTracker.ShouldSkip(path));
+
+        // Still wedged on the retry: two polls, then four.
+        WedgeTracker.RecordAbandoned(pid, path);
+        Assert.Equal(2, SkippedPolls(pid, path, live));
+        WedgeTracker.RecordAbandoned(pid, path);
+        Assert.Equal(4, SkippedPolls(pid, path, live));
+
+        // And then the ceiling, which does not move however long the outage lasts.
+        WedgeTracker.RecordAbandoned(pid, path);
+        Assert.Equal(WedgeTracker.BackoffCeilingPolls, SkippedPolls(pid, path, live));
+        WedgeTracker.RecordAbandoned(pid, path);
+        Assert.Equal(WedgeTracker.BackoffCeilingPolls, SkippedPolls(pid, path, live));
+
+        // An interface that answers is not wedged, whatever it did before.
+        WedgeTracker.RecordAbandoned(pid, path);
+        WedgeTracker.RecordAnswer(path);
+        Assert.False(WedgeTracker.ShouldSkip(path));
+    }
+
+    // How many polls the path is actually skipped for from here, counted by ticking the clock
+    // until it is readable again.
+    static int SkippedPolls(string pid, string path, IReadOnlyList<string> live)
+    {
+        int polls = 0;
+        while (true)
+        {
+            WedgeTracker.BeginPoll(pid, live);
+            if (!WedgeTracker.ShouldSkip(path)) return polls;
+            polls++;
+            Assert.True(polls <= WedgeTracker.BackoffCeilingPolls, "backoff never elapsed");
+        }
+    }
+
+    // A path discovery no longer returns is dropped, so this store cannot grow for the life of
+    // the process - and a path that comes back is a different physical state which has not
+    // earned a skip.
+    [Fact]
+    public void WedgeState_IsDroppedWhenTheInterfaceDisappears()
+    {
+        const string pid = "0b08";
+        string path = WalkPath(pid, "col01", "walk8");
+
+        WedgeTracker.BeginPoll(pid, new[] { path });
+        WedgeTracker.RecordAbandoned(pid, path);
+        Assert.True(WedgeTracker.ShouldSkip(path));
+
+        // The mouse reconnects over the other transport and this path is gone.
+        WedgeTracker.BeginPoll(pid, new[] { WalkPath(pid, "col02", "walk8") });
+        Assert.False(WedgeTracker.ShouldSkip(path));
+    }
+
+    // An abandoned read must not spend a learned-channel strike. Three polls that measure
+    // nothing are not three failed reads, and forgetting the channel on them would re-probe -
+    // and possibly relearn - a device whose channel was never shown to have stopped working.
+    //
+    // The three polls also pin the no-relaunch rule: the first read is still parked inside HID
+    // for all of them, so polls 2 and 3 launch nothing at all.
+    [Fact]
+    public void AbandonedRead_SpendsNoLearnedChannelStrike()
+    {
+        const string pid = "0b09";
+        string path = WalkPath(pid, "col02", "walk9");
+        var dir = Path.Combine(Path.GetTempPath(), "mm-tray-walk-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var file = Path.Combine(dir, "config.ini");
+        var release = new ManualResetEventSlim(false);
+        var started = new ManualResetEventSlim(false);
+        int launches = 0;
+        try
+        {
+            var cfg = Config.Load(file);
+            BatteryChannelMemory.Attach(cfg);
+            var learned = new BatteryChannelAnswer("col02", BatteryChannelAnswer.Input90, 0x90);
+            BatteryChannelMemory.Learn(pid, learned);
+
+            MouseBatteryDevice.ReadCandidateHook = (_, _) =>
+            {
+                Interlocked.Increment(ref launches);
+                started.Set();
+                release.Wait();
+                return 73;
+            };
+
+            for (int poll = 0; poll < 3; poll++)
+            {
+                var mouse = Mouse(path);
+                Assert.Equal(-1, mouse.GetBatteryPercent(
+                    perRead: TimeSpan.FromMilliseconds(80), walkBudget: TimeSpan.FromMilliseconds(400)));
+                Assert.True(mouse.LastReadMeasuredNothing);
+                // The abandoned read is still running, so the count below is about reads that
+                // really started - waited for rather than assumed, because "the read never began"
+                // and "the read began and was abandoned" are different things and only the second
+                // one is what polls 2 and 3 are supposed to find.
+                Assert.True(started.Wait(TimeSpan.FromSeconds(30)), "the first read never started");
+                // Three polls, three nothings - and the channel is still remembered. The
+                // three-strike forget counts measured failures only.
+                Assert.Equal(learned, cfg.GetBatteryChannel(pid));
+                Assert.Equal(learned, Config.Load(file).GetBatteryChannel(pid));
+            }
+
+            // One read was ever launched for this path. The second and third polls found it
+            // still inside HID and refused to park another worker on it.
+            Assert.Equal(1, Volatile.Read(ref launches));
+        }
+        finally
+        {
+            MouseBatteryDevice.ReadCandidateHook = null;
+            release.Set();
+            BatteryChannelMemory.Attach(null);
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    // Issue #124/#164's other half, now that discovery ranks the USB interface instead of
+    // dropping it: a plugged-in mouse whose Bluetooth side answers nothing is read over the
+    // cable. Before this the USB path was not a candidate at all and the mouse reported -2
+    // forever while a live interface sat there answering.
+    [Fact]
+    public void UsbCandidate_IsReadWhenBluetoothAnswersNothing()
+    {
+        var found = DeviceRegistry.DiscoverFromPaths([Bt0269Col01, Bt0269Col02, Usb0269Col02]);
+        var mouse = Assert.IsType<MouseBatteryDevice>(Assert.Single(found));
+        try
+        {
+            MouseBatteryDevice.ReadCandidateHook = (path, _) =>
+                path.Equals(Usb0269Col02, StringComparison.OrdinalIgnoreCase) ? 83 : -2;
+
+            Assert.Equal(83, mouse.GetBatteryPercent(perRead: NoAbandon, walkBudget: NoAbandon));
+            // And the interface that answered becomes the one the next poll reads first.
+            Assert.Equal(Usb0269Col02, mouse.DevicePath);
+        }
+        finally
+        {
+            MouseBatteryDevice.ReadCandidateHook = null;
+        }
+    }
+
+    // The three numbers, in one place, with the relationship between them.
+    //
+    // A whole read costs at most WalkBudget plus one CandidateReadBudget overrun: the budget is
+    // checked BEFORE each launch, so the last candidate launched can still overrun by its own
+    // per-read budget. That total has to stay under AdaptivePoller's own per-device guard, or
+    // the poller abandons the device read a second time, throws away the sentinel the walk had
+    // already measured, and parks another worker.
+    //
+    // The walk budget also has to be at least twice the per-read budget, or a single overrunning
+    // read consumes the whole of it and the walk never launches a second candidate - which is
+    // what BatteryWalkMemory's "every candidate within C-1 polls" bound rests on.
+    [Fact]
+    public void ReadBudgets_FitInsideThePollersOwnGuard()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(1.5), MouseBatteryDevice.CandidateReadBudget);
+        Assert.Equal(TimeSpan.FromSeconds(3), MouseBatteryDevice.WalkBudget);
+
+        Assert.True(
+            MouseBatteryDevice.WalkBudget + MouseBatteryDevice.CandidateReadBudget
+                < AdaptivePoller.DeviceReadTimeout,
+            "a walk must finish inside the poller's per-device guard");
+        Assert.True(
+            MouseBatteryDevice.WalkBudget >= MouseBatteryDevice.CandidateReadBudget * 2,
+            "a walk must be able to launch at least two candidates");
     }
 }
