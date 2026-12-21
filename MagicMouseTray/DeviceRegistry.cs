@@ -28,8 +28,18 @@ internal static class DeviceRegistry
         // HID\VID_05AC&PID_xxxx&MI_yy&COLzz interfaces behind (live: all CM_PROB_PHANTOM);
         // they still answer HidD_GetInputReport, with a zero percent byte, so the same
         // Magic Mouse was listed twice and the dead cable interface reported a false 0%.
-        // Prefer the live Bluetooth interface; keep USB only when it is the sole transport
-        // for that PID (a genuinely cabled mouse must still report battery).
+        // Prefer the live Bluetooth interface - but for a MOUSE, prefer is now all it means:
+        // the USB path is appended as a lower-priority read candidate instead of being dropped.
+        // Dropping it was right only while discovery emitted one readable interface per PID;
+        // since a mouse is handed all of its collections as ordered candidates there is no
+        // reason left to throw a LIVE transport away, and throwing it away is how a genuinely
+        // plugged-in mouse whose Bluetooth side is stale read nothing at all. The false 0% that
+        // motivated the drop cannot come back from a candidate: a phantom answers [90 xx 00] and
+        // ParseRid90Percent rejects a zero percent byte (MinValidPercent), so the phantom can
+        // only ever contribute -2, which loses to any real percentage the Bluetooth side has.
+        // And the extra candidates cannot cost an unbounded amount of time, because the walk
+        // that reads them is bounded: MouseBatteryDevice.WalkBudget plus at most one
+        // MouseBatteryDevice.CandidateReadBudget overrun, whatever the candidate count.
         //
         // What this pass may NOT do is throw away the other COLLECTIONS of a surviving
         // mouse. A v1/v2 mouse has no collection gate at all (the col02 gate below is
@@ -50,13 +60,6 @@ internal static class DeviceRegistry
         foreach (var (path, device) in matched)
         {
             var pid = ExtractPid(path);
-            bool bluetooth = IsBluetoothTransportPath(path);
-
-            if (!bluetooth && IsUsbTransportPath(path) && HasBluetoothTransport(matched, pid))
-            {
-                Logger.Log($"DISCOVER_SKIP_DUPLICATE pid={pid} transport=usb path={path}");
-                continue;
-            }
 
             if (!groups.TryGetValue(pid, out var group))
             {
@@ -71,32 +74,52 @@ internal static class DeviceRegistry
         foreach (var pid in order)
         {
             var group = groups[pid];
-            var primaryDevice = group[0].Device;
+            bool hasBluetooth = group.Exists(g => IsBluetoothTransportPath(g.Path));
 
-            // Keyboards (and the flag-gated Logitech path) keep the old rule: one path per
-            // PID, the rest logged as duplicates. A keyboard is already gated to col02, so a
-            // second path here is a genuine duplicate interface, not another read channel.
-            if (primaryDevice is not MouseBatteryDevice mouse)
+            // Keyboards (and the flag-gated Logitech path) keep the old rule whole: one path per
+            // PID, Bluetooth preferred, the rest logged as duplicates and dropped. A keyboard is
+            // already gated to col02, so a second path there is a genuine duplicate interface,
+            // not another read channel, and there is nothing for a candidate list to choose
+            // between.
+            if (group[0].Device is not MouseBatteryDevice)
             {
-                for (int i = 1; i < group.Count; i++)
+                IBatteryDevice? keep = null;
+                foreach (var (path, device) in group)
                 {
-                    var dup = group[i].Path;
-                    Logger.Log($"DISCOVER_SKIP_DUPLICATE pid={pid} transport={(IsBluetoothTransportPath(dup) ? "bt" : "usb")} path={dup}");
+                    bool bluetooth = IsBluetoothTransportPath(path);
+                    if (keep is null && (bluetooth || !hasBluetooth))
+                    {
+                        keep = device;
+                        continue;
+                    }
+                    Logger.Log($"DISCOVER_SKIP_DUPLICATE pid={pid} transport={(bluetooth ? "bt" : "usb")} path={path}");
                 }
-                results.Add(primaryDevice);
+                results.Add(keep ?? group[0].Device);
                 continue;
             }
 
             if (group.Count == 1)
             {
-                results.Add(primaryDevice);
+                results.Add(group[0].Device);
                 continue;
             }
 
+            // Bluetooth collections first, in discovery order, then the USB ones. The order IS
+            // the priority: the walk reads candidate 0 first and only falls through to the rest
+            // when nothing answers, so a live Bluetooth mouse still costs exactly one read and
+            // a charge-cable phantom is only ever reached when the Bluetooth side said nothing.
             var candidates = new List<string>(group.Count);
             foreach (var (path, _) in group)
+                if (IsBluetoothTransportPath(path)) candidates.Add(path);
+            foreach (var (path, _) in group)
+            {
+                if (IsBluetoothTransportPath(path)) continue;
+                if (hasBluetooth)
+                    Logger.Log($"DISCOVER_USB_LAST pid={pid} transport=usb path={path} (bluetooth present for this PID; kept as a lower-priority read candidate, not dropped)");
                 candidates.Add(path);
+            }
 
+            var mouse = (MouseBatteryDevice)group[0].Device;
             // Logged once per multi-collection mouse (never for the single-path common case,
             // which would be 30s noise): this one line is what makes the next #124-style
             // report readable, because it says which interfaces the read may choose from.
@@ -104,17 +127,6 @@ internal static class DeviceRegistry
             results.Add(new MouseBatteryDevice(candidates, mouse.DeviceName, mouse.Kind));
         }
         return results;
-    }
-
-    static bool HasBluetoothTransport(List<(string Path, IBatteryDevice Device)> matched, string pid)
-    {
-        foreach (var (path, _) in matched)
-        {
-            if (IsBluetoothTransportPath(path) &&
-                ExtractPid(path).Equals(pid, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
     }
 
     // A Bluetooth / HID-over-GATT interface carries the BT service GUID plus the

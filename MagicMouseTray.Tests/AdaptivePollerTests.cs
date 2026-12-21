@@ -46,6 +46,70 @@ public class AdaptivePollerTests : IDisposable
             ["Magic Keyboard"]));
     }
 
+    // The three-strike collapse, and the thing it may not do.
+    //
+    // -3 is rendered to the user as "Battery unavailable (Windows sends no report)"
+    // (DeviceCapability.BatteryLabel and DeviceCapability's fact line). That is a claim about
+    // what Windows did - and a tick whose every candidate read was abandoned at its budget, or
+    // never launched because an earlier one is still parked inside a HID call, measured nothing
+    // at all. Three of those in a row used to mint that claim out of three non-observations.
+    //
+    // So an unmeasured tick neither advances the streak nor resets it. The user is told "No
+    // reading" (-1), which is exactly what happened.
+    [Fact]
+    public void CollapseFailures_UnmeasuredTicks_NeverBecomeBatteryUnavailable()
+    {
+        var failures = new Dictionary<string, int>();
+
+        for (int tick = 0; tick < 10; tick++)
+            Assert.Equal(-1, AdaptivePoller.CollapseFailures(failures, "Magic Mouse v2", -1, measured: false));
+
+        // Nothing was counted, so a device that was never read is not one tick closer to being
+        // called unavailable either.
+        Assert.False(failures.ContainsKey("Magic Mouse v2"));
+    }
+
+    // The behaviour that must survive: three MEASURED no-readings in a row are still the
+    // disconnected-device collapse this poller has always had.
+    [Fact]
+    public void CollapseFailures_ThreeMeasuredFailures_StillCollapseToMinusThree()
+    {
+        var failures = new Dictionary<string, int>();
+
+        Assert.Equal(-1, AdaptivePoller.CollapseFailures(failures, "Magic Mouse v1", -1, measured: true));
+        Assert.Equal(-1, AdaptivePoller.CollapseFailures(failures, "Magic Mouse v1", -1, measured: true));
+        Assert.Equal(-3, AdaptivePoller.CollapseFailures(failures, "Magic Mouse v1", -1, measured: true));
+
+        // A -2 is an answer, so it resets the streak - unchanged, and not the same test as
+        // BatteryChannelMemory's three-strike forget.
+        Assert.Equal(-2, AdaptivePoller.CollapseFailures(failures, "Magic Mouse v1", -2, measured: true));
+        Assert.Equal(-1, AdaptivePoller.CollapseFailures(failures, "Magic Mouse v1", -1, measured: true));
+
+        // And a real percentage clears it outright.
+        Assert.Equal(73, AdaptivePoller.CollapseFailures(failures, "Magic Mouse v1", 73, measured: true));
+        Assert.Equal(0, failures["Magic Mouse v1"]);
+    }
+
+    // An unmeasured tick in the MIDDLE of a run of measured failures holds the count where it
+    // was: it is not a failure and it is not a success. Without the hold, a mouse whose reads
+    // are being abandoned reaches "battery unavailable" on evidence that only ever amounted to
+    // two measured failures.
+    [Fact]
+    public void CollapseFailures_AnUnmeasuredTick_HoldsTheStreakWhereItWas()
+    {
+        var failures = new Dictionary<string, int>();
+
+        Assert.Equal(-1, AdaptivePoller.CollapseFailures(failures, "Magic Trackpad 2", -1, measured: true));
+        Assert.Equal(-1, AdaptivePoller.CollapseFailures(failures, "Magic Trackpad 2", -1, measured: true));
+        Assert.Equal(2, failures["Magic Trackpad 2"]);
+
+        Assert.Equal(-1, AdaptivePoller.CollapseFailures(failures, "Magic Trackpad 2", -1, measured: false));
+        Assert.Equal(2, failures["Magic Trackpad 2"]);
+
+        // The next tick that actually measures a failure is the third one, and it collapses.
+        Assert.Equal(-3, AdaptivePoller.CollapseFailures(failures, "Magic Trackpad 2", -1, measured: true));
+    }
+
     [Fact]
     public void DeviceSetProbeInterval_Is15Seconds()
     {
