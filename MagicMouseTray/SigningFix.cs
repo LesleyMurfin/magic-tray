@@ -6,9 +6,8 @@ using System.Text;
 
 namespace MagicMouseTray;
 
-// The automated driver-signing fix: ONE confirmation, ONE UAC prompt, then
-// every step this PC actually needs, in order, without another question
-// (AGENTS.md, "Hard product constraints": the driver-signing bullet).
+// The automated driver-signing fix: ONE confirmation and ONE UAC prompt per
+// pass, then every step in that pass, in order, without another question.
 //
 // Two parts on purpose, so every rule is testable without a PC: BuildPlan is
 // pure - three readings and a resume flag in, an ordered step list and the exact
@@ -354,18 +353,17 @@ internal static class SigningFix
     static string StepText(SigningStep step) => step switch
     {
         SigningStep.SuspendBitLocker =>
-            "Magic Tray: suspends BitLocker protection for this one restart, on a drive that is "
-            + "protected (manage-bde -protectors -disable -rebootcount 1)",
+            "Magic Tray: suspends BitLocker or Device Encryption, if on, for one restart "
+            + "(manage-bde -protectors -disable -rebootcount 1)",
         SigningStep.DisableHvci =>
             "Magic Tray: turns Memory integrity (Core isolation) off "
             + "(Enabled = 0 under HypervisorEnforcedCodeIntegrity)",
         SigningStep.EnableTestSigning =>
             "Magic Tray: turns Test Mode on (" + TestSigningOnCommand + ")",
         SigningStep.RebootToFirmware =>
-            "Magic Tray: restarts this PC into the firmware setup screen (shutdown /r /fw)",
+            "Magic Tray: restarts into BIOS (shutdown /r /fw)",
         SigningStep.Reboot =>
-            "Magic Tray: restarts this PC, because the settings only take effect after a restart "
-            + "(shutdown /r)",
+            "Magic Tray: restarts Windows to apply the changes (shutdown /r)",
         SigningStep.DisableTestSigning =>
             "Magic Tray: turns Test Mode off (" + TestSigningOffCommand + ")",
         SigningStep.EnableHvci =>
@@ -380,7 +378,7 @@ internal static class SigningFix
 
     // Numbered from 1 and never trailing a newline: sections are joined by
     // Block() below, so spacing is decided in one place.
-    static string NumberedSteps(IReadOnlyList<SigningStep> steps, params string[] extra)
+    static string NumberedSteps(IReadOnlyList<SigningStep> steps)
     {
         var sb = new StringBuilder();
         for (int i = 0; i < steps.Count; i++)
@@ -388,12 +386,6 @@ internal static class SigningFix
             if (i > 0)
                 sb.Append('\n');
             sb.Append(i + 1).Append(". ").Append(StepText(steps[i]));
-        }
-        for (int i = 0; i < extra.Length; i++)
-        {
-            if (sb.Length > 0)
-                sb.Append('\n');
-            sb.Append(steps.Count + i + 1).Append(". ").Append(extra[i]);
         }
         return sb.ToString();
     }
@@ -406,21 +398,16 @@ internal static class SigningFix
         return string.Join("\n\n", sections);
     }
 
-    // One UAC prompt, named out loud, because the user is agreeing to a
-    // sequence and not to a command: the promise that nothing else will ask is
-    // part of what they are approving.
-    const string AdminOnce =
-        "Windows will ask you ONCE to allow this as administrator. After that Magic Tray does "
-        + "every step on its own and will not ask you anything else.";
+    const string NormalRestartWarning =
+        "THIS PC WILL RESTART AUTOMATICALLY as soon as Magic Tray finishes, without asking "
+        + "again. Save your work and close your apps before continuing.";
 
-    // The undo, as the one click it actually is. The commands behind it live
-    // on the undo's own confirmation, which is where a user who wants to check
-    // them is about to be.
+    // The undo's own confirmation lists what this PC can actually restore.
     const string UndoSection =
         "TO UNDO\n"
-        + "One click: \"Undo the driver signing fix\" on this same menu puts all of it back "
-        + "(" + TestSigningOffCommand + ", Memory integrity back on with Enabled = 1, one "
-        + "restart).";
+        + "\"Undo the driver signing fix\" in the Magic Tray menu can turn Test Mode off ("
+        + TestSigningOffCommand + ") and restore Memory integrity (Enabled = 1) if Magic Tray "
+        + "previously found it on and turned it off. The undo restarts Windows.";
 
     // IReadOnlyList has no Contains / IndexOf of its own, and these two run
     // over a list of at most four entries, so a plain scan is both the cheapest
@@ -453,16 +440,13 @@ internal static class SigningFix
     // (HKCU RunOnce, which Windows deletes as it runs it), and this line is
     // that change named in the one dialog that has to enumerate every change.
     //
-    // It is a line in WHAT THIS CHANGES rather than a numbered step because the
-    // numbered list is what happens on THIS pass, before the restart, and this
-    // entry is spent on the next boot. Both halves are promises the code keeps:
+    // The startup entry belongs in the change summary, not in the user's
+    // checklist. Both halves are promises the code keeps:
     // TrayApp registers it only for a NeedsFirmware plan and removes it the
     // moment the pending fix ends by any route (SigningResumeStartup).
     internal const string SelfStartLine =
-        "- Magic Tray adds a one-time Windows startup entry so it can start itself once when "
-        + "Windows comes back and ask you the one question above. Windows deletes that entry as "
-        + "it runs it, it does not change your \"Start with Windows\" setting, and nothing it "
-        + "starts gets administrator without asking you again.";
+        "A one-time Windows startup entry relaunches Magic Tray, then Windows removes it. "
+        + "\"Start with Windows\" is unchanged.";
 
     // The suspend is in every plan that rewrites boot configuration, and the
     // script skips it on a drive that is not protected, so one sentence serves
@@ -472,56 +456,33 @@ internal static class SigningFix
     // is kept by the script refusing to change boot settings at all when a
     // protected drive will not suspend.
     const string BitLockerLines =
-        "If BitLocker or Device Encryption is protecting this drive, Magic Tray suspends that "
-        + "protection for this one restart first, and stops without changing anything if the "
-        + "suspend fails - turning protection straight back on (manage-bde -protectors -enable) "
-        + "unless a boot setting has already changed, where only the restart can safely do it."
-        + "\nThat is what stops Windows asking for the 48-digit recovery key: you "
-        + "will not need the key, and protection is active again when Windows comes back. On a "
-        + "drive that is not protected, that step does nothing.";
+        "Suspending protection avoids the 48-digit recovery key prompt; protection resumes "
+        + "on restart. If suspension fails, the fix stops. If no boot setting changed, "
+        + "Magic Tray can restore protection immediately (manage-bde -protectors -enable).";
 
     // What the user is trading away, one line each, with the Memory integrity
     // line only when that step is in THIS plan - the firmware pass does not
     // touch it, and a dialog that claimed it did would be describing work that
     // is not going to happen yet.
-    static string ChangesSection(IReadOnlyList<SigningStep> steps, bool firmware)
+    static string ChangesSection(IReadOnlyList<SigningStep> steps)
     {
         var sb = new StringBuilder("WHAT THIS CHANGES ON THIS PC\n");
 
-        // The watermark and the unchecked drivers are what turning Test Mode ON
-        // costs, so they belong only to a plan that contains that step. The
-        // firmware pass is the suspend and the trip and nothing else: promising
-        // a watermark there describes a change that is not going to happen on
-        // this pass, and the same goes for a PC that already had Test Mode on.
+        // Only describe the Test Mode security impact when this plan enables it.
         bool testMode = HasStep(steps, SigningStep.EnableTestSigning);
         if (testMode)
         {
-            sb.Append("- A \"Test Mode\" watermark sits in the corner of the desktop. That is the "
-                + "sign it worked.\n");
             sb.Append("- Windows will load drivers Microsoft has not checked, including this "
                 + "mouse's self-signed driver, which is the point.\n");
         }
         if (HasStep(steps, SigningStep.DisableHvci))
         {
-            sb.Append("- Memory integrity (Core isolation) is off until you undo this "
-                + "(Enabled = 0 under HypervisorEnforcedCodeIntegrity).\n");
-        }
-        if (firmware)
-        {
-            sb.Append("- Secure Boot stays off until you turn it back on, which lowers this PC's "
-                + "boot security.\n");
-            sb.Append(SelfStartLine).Append('\n');
+            sb.Append("- Memory integrity (Core isolation) stays off until restored.\n");
         }
         if (testMode)
         {
             sb.Append("- All of that is a real reduction in this PC's security for as long as "
                 + "Test Mode stays on.");
-        }
-        else if (firmware)
-        {
-            sb.Append("- Test Mode and Memory integrity (Core isolation) are NOT changed on this "
-                + "pass: this restart only gets you to the firmware screen, and Magic Tray asks "
-                + "you once more before it changes either of them.");
         }
         else
         {
@@ -551,24 +512,26 @@ internal static class SigningFix
 
         return Block(
         [
+            NormalRestartWarning,
             headline,
-            "WHAT HAPPENS NOW\n" + NumberedSteps(steps),
             "WHAT YOU NEED TO DO\n"
-            + "- Save your work and close anything you care about.\n"
-            + "- " + (resuming ? "Answer Yes below." : "Click OK below.") + "\n"
-            + "- Click Yes on the Windows administrator prompt, once.\n"
-            + "- Let this PC restart. You do not have to do anything while it does.\n"
-            + "- When Windows is back, try the scroll wheel.",
-            "BEFORE YOU SAY YES\n"
-            + "THIS PC WILL RESTART at the end of the list above, on its own and without asking "
-            + "again. Save your work now.\n"
-            + AdminOnce,
+            + "1. " + (resuming ? "Click Yes below to finish the fix." : "Click OK below.") + "\n"
+            + "2. Click Yes once on the Windows administrator prompt.\n"
+            + "3. Let the PC restart normally. You do not need to enter BIOS or change any "
+            + "firmware settings.\n"
+            + "4. When Windows is back, try the scroll wheel."
+            + (HasStep(steps, SigningStep.EnableTestSigning)
+                ? " To verify Test Mode is on, look for the \"Test Mode\" watermark in the "
+                    + "bottom-right corner of the desktop."
+                : string.Empty),
+            "WHAT HAPPENS NOW\n" + NumberedSteps(steps),
             BitLockerLines,
             unknown,
-            ChangesSection(steps, firmware: false),
+            ChangesSection(steps),
             UndoSection,
             resuming
-                ? "Yes starts all of it now. No changes nothing at all."
+                ? "Yes runs the remaining steps. No stops here without making any further changes; "
+                    + "you can start again from \"Fix driver signing\" in the Magic Tray menu."
                 : "OK starts all of it now. Cancel changes nothing at all.",
         ]);
     }
@@ -577,41 +540,29 @@ internal static class SigningFix
     {
         return Block(
         [
-            "This makes the Magic Mouse scroll wheel work again on this PC, but it needs one "
-            + "thing from you first.",
-            "Secure Boot has to be off, and that is the one part no program can do from inside "
-            + "Windows: it lives in this PC's firmware (while it is on, " + TestSigningOnCommand
-            + " is refused with \"The value is protected by Secure Boot policy\").",
-            "WHAT HAPPENS NOW\n"
-            + NumberedSteps(
-                steps,
-                "YOU: turn Secure Boot off on that screen, then save and exit",
-                "YOU: answer Yes when Magic Tray asks to finish the job"),
-            "WHAT YOU NEED TO DO\n"
-            + "- Save your work and close anything you care about.\n"
-            + "- Click OK below, then click Yes on the Windows administrator prompt, once.\n"
-            + "- Wait: this PC restarts into the firmware (UEFI) setup screen instead of into "
-            + "Windows.\n"
-            + "- On that screen, find the setting named Secure Boot. It is usually in the "
-            + "Security or the Boot menu.\n"
-            + "- Set Secure Boot to Disabled.\n"
-            + "- Save and exit (F10 on most PCs). Windows starts again by itself.\n"
-            + "- When Windows is back, answer Yes to the one question Magic Tray asks, and it "
-            + "finishes the rest on its own.\n"
-            + "That screen belongs to your PC's manufacturer, not to Windows, so Magic Tray "
-            + "cannot click it for you. That is why it has to be you.\n"
-            + "If you decide to change Secure Boot on some LATER visit to that screen instead, "
-            + "start this fix again from the Magic Tray menu first: the BitLocker suspension "
-            + "below covers only the next restart, and changing Secure Boot after it has expired "
-            + "is what makes Windows ask for the 48-digit recovery key.",
-            "BEFORE YOU SAY YES\n"
-            + "THIS PC WILL RESTART IMMEDIATELY, into the firmware setup screen instead of into "
-            + "Windows. Save your work now.\n"
-            + AdminOnce,
-            BitLockerLines,
-            ChangesSection(steps, firmware: true),
-            UndoSection,
-            "OK restarts this PC into the firmware screen now. Cancel changes nothing at all.",
+            "THIS PC WILL RESTART AUTOMATICALLY into BIOS (UEFI setup) after you approve. "
+            + "Save your work and close your apps now. This restart does not enable Test Mode "
+            + "or change Memory integrity.",
+            "WHAT YOU NEED TO DO - BEFORE RESTART\n"
+            + "1. Click OK, then Yes once on the Windows administrator prompt. No key is needed "
+            + "to enter BIOS. Cancel changes nothing.",
+            "IN BIOS - AFTER RESTART\n"
+            + "2. Find Secure Boot (often under Security or Boot; menus vary). MSI AM4 example: "
+            + "F7 (Advanced) > Settings > Advanced > Windows OS Configuration > Secure Boot.\n"
+            + "3. Set Secure Boot to Disabled, then Save & Exit (often F10).\n"
+            + "No picture or can't find the setting? Don't change settings blindly. "
+            + "If you can see the screen, choose Exit Without Saving.",
+            "BACK IN WINDOWS\n"
+            + "4. Sign in. Open Magic Tray if it doesn't appear.\n"
+            + "5. To finish the scroll wheel fix, click Yes in Magic Tray's second confirmation "
+            + "and Yes on the new administrator prompt. Let Windows restart normally.",
+            "WHAT HAPPENS NOW\n" + NumberedSteps(steps),
+            "WHAT THIS CHANGES ON THIS PC\n"
+            + BitLockerLines + " If you skip the BIOS change, start this fix again from Magic "
+            + "Tray before trying later to avoid a recovery-key prompt.\n"
+            + SelfStartLine + "\n"
+            + "Only BIOS can change Secure Boot. Turning it off lowers boot security, and "
+            + "Magic Tray's undo can't turn it back on.",
         ]);
     }
 
@@ -634,15 +585,10 @@ internal static class SigningFix
     // claims nothing about its current value - this app records that it sent
     // the user to that screen, never what she did when she got there.
     internal const string SecureBootNotRestored =
-        "WHAT THIS UNDO CANNOT PUT BACK\n"
-        + "- Secure Boot. Magic Tray restarted this PC into its firmware setup screen during the "
-        + "fix so you could turn Secure Boot off, and no program can turn it back on from inside "
-        + "Windows - Magic Tray does not know whether it is on or off right now.\n"
-        + "- To turn it back on yourself: restart into that same firmware (UEFI) setup screen, "
-        + "find Secure Boot under Security, Boot or Authentication, and set it to Enabled.\n"
-        + "- Do that AFTER this undo's restart has finished, and start the undo from this menu "
-        + "first if you want BitLocker suspended for it: changing Secure Boot with protection "
-        + "active is what makes Windows ask for the 48-digit recovery key.";
+        "SECURE BOOT IS NOT CHANGED\n"
+        + "To turn it back on, finish this undo, then open BIOS in a separate restart. "
+        + "Set Secure Boot to Enabled and save. This undo's BitLocker suspension won't cover "
+        + "that restart; have your recovery key ready if the drive is protected.";
 
     static string RevertPrompt(
         IReadOnlyList<SigningStep> steps, SystemConfigChecker.HvciState? priorHvci,
@@ -664,14 +610,18 @@ internal static class SigningFix
         }
         if (HasStep(steps, SigningStep.EnableHvci))
         {
-            changes.Append("- Memory integrity (Core isolation) is back on, which is the state "
-                + "Windows ships with (Enabled = 1 under HypervisorEnforcedCodeIntegrity).\n");
+            changes.Append("- Memory integrity (Core isolation) is back on.\n");
         }
         changes.Append("- BitLocker protection is suspended for just this one restart, exactly "
             + "as the fix did it, and is active again when Windows comes back.");
 
         return Block(
         [
+            NormalRestartWarning,
+            "WHAT YOU NEED TO DO\n"
+            + "1. Click OK below.\n"
+            + "2. Click Yes once on the Windows administrator prompt.\n"
+            + "3. Let the PC restart normally. You do not need to enter BIOS for this restart.",
             sentToFirmware
                 ? "This puts back everything the driver signing fix changed inside Windows. One "
                     + "thing it cannot put back is Secure Boot, which is named below."
@@ -681,15 +631,6 @@ internal static class SigningFix
                 && !HasStep(steps, SigningStep.EnableHvci)
                     ? UnknownPriorHvci
                     : string.Empty,
-            "WHAT YOU NEED TO DO\n"
-            + "- Save your work and close anything you care about.\n"
-            + "- Click OK below.\n"
-            + "- Click Yes on the Windows administrator prompt, once.\n"
-            + "- Let this PC restart. You do not have to do anything while it does.",
-            "BEFORE YOU SAY YES\n"
-            + "THIS PC WILL RESTART at the end of the list above, on its own. Save your work "
-            + "now.\n"
-            + AdminOnce,
             changes.ToString(),
             sentToFirmware ? SecureBootNotRestored : string.Empty,
             "TO REDO\n"
